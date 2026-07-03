@@ -1,0 +1,10 @@
+{
+  "galaxy": {
+    "server_url": "https://usegalaxy.org",
+    "api_key": "PASTE_YOUR_GALAXY_API_KEY_HERE",
+    "workflow_name": ""
+  },
+  "ncbi": {
+    "api_key": "PASTE_YOUR_NCBI_API_KEY_HERE"
+  }
+}

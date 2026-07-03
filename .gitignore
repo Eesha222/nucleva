@@ -1,0 +1,9 @@
+venv/
+__pycache__/
+*.pyc
+.env
+config.json
+*.db
+tests/fixtures/*.fasta
+!tests/fixtures/pigs_trimmed_buggy.fasta
+.DS_Store

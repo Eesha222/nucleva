@@ -1,0 +1,433 @@
+# Nucleva
+
+> © 2026 Eesha Joshi. All rights reserved.
+
+**Nucleva** is an automated accession resolution platform that turns a list of biological sample accession numbers from any research paper into verified, analysis-ready data — without any manual database lookups.
+
+Give it one file. Get back everything you need to start your analysis.
+
+---
+
+## The Problem It Solves
+
+Every bioinformatics project starts with the same painful manual step: a paper gives you 50, 200, or 500 sample accession numbers, and you have to open each one in a database browser, find the actual run accession or sequence, copy it, verify the species, and repeat — for every sample, every project, every researcher, worldwide.
+
+For 200 samples this takes hours. Nucleva does it in minutes.
+
+---
+
+## What Nucleva Does — End to End
+
+```
+You give Nucleva one file (Excel, Word, PDF, or plain text)
+containing accession numbers in any format, from any database.
+                        ↓
+Nucleva detects the file format automatically.
+Nucleva finds the accession column automatically.
+Nucleva finds the species column automatically (if present).
+                        ↓
+Every accession is classified into one of three worlds:
+
+  WORLD 1 — Raw sequencing reads (SRA/BioSample)
+  WORLD 2 — Assembled/annotated sequences (GenBank/RefSeq)
+  WORLD 3 — Protein records (UniProt)
+                        ↓
+Each world is queried against the correct global database.
+Species is fetched from the database and verified against your file.
+                        ↓
+You get back:
+  • A multi-sheet Excel file with all results, species verification,
+    and a clean "For Galaxy" sheet ready for downstream analysis.
+  • A FASTA file (World 2/3) — alignment-ready sequences for MEGA,
+    IQ-TREE, RAxML, or any phylogenetics tool.
+  • (Optional) Direct submission to a Galaxy workflow.
+```
+
+---
+
+## The Three Worlds — Explained
+
+This is the core of Nucleva. Every biological accession number belongs to one of three worlds, each requiring a completely different database and API.
+
+### World 1 — Raw Sequencing Reads
+
+These are accession numbers for **raw, unprocessed sequencing data** — the actual instrument output from a sequencer.
+
+| Prefix | Database | What it represents |
+|---|---|---|
+| `SAMN`, `SAME`, `SAMD` | NCBI BioSample | A biological sample |
+| `ERS`, `SRS`, `DRS` | ENA/SRA/DDBJ Sample | Same, different submitter |
+| `ERX`, `SRX`, `DRX` | Experiment | One sequencing experiment |
+| `ERR`, `SRR`, `DRR` | **Run accession** | One sequencing run — the file you actually download |
+| `PRJNA`, `PRJEB`, `PRJD` | BioProject | An entire study (may contain thousands of runs) |
+
+**What Nucleva fetches:** Run accessions (SRR/ERR/DRR), FASTQ download links, library strategy (RNA-seq/WGS/ChIP-seq etc.), library layout (paired/single), instrument platform, species from database.
+
+**Database query chain:** ENA Portal API → NCBI SRA (fallback) → DDBJ (final fallback). A sample is only marked NOT_FOUND if all three fail.
+
+**Output:** Excel "For Galaxy" sheet with verified run accessions, ready to submit to Galaxy's fasterq-dump tool for FASTQ retrieval.
+
+**Example use case:** You have 177 Bos indicus sample accessions from a population genomics paper. Nucleva resolves them to 177 SRR run accessions in ~2 seconds, verifies all are Bos indicus (not a related species), and outputs a clean table for Galaxy.
+
+---
+
+### World 2 — Assembled/Annotated Sequences
+
+These are accession numbers for **finished, curated biological sequences** — DNA or RNA that has already been assembled, annotated, and deposited directly into a sequence database.
+
+| Prefix pattern | Database | What it represents |
+|---|---|---|
+| `NC_`, `NM_`, `NR_`, `NP_`, `XM_`, `XP_`, `XR_`, `NZ_`, `NW_`, `NT_`, `WP_`, `YP_`, `AP_` | NCBI RefSeq | Curated reference sequences |
+| `GCF_`, `GCA_` + 9 digits | NCBI Assembly | Complete genome assemblies |
+| `ON804887.1`, `AF347015.1` (1-2 letters + 5-8 digits + `.N`) | NCBI GenBank Nucleotide | Submitted DNA/RNA sequences |
+| `ABCD010000001` (4-6 letters + 8+ digits) | NCBI WGS/TSA/TLS | Whole-genome shotgun contigs |
+
+**Critical rule:** GenBank nucleotide accessions **always** carry a version dot suffix (`.1`, `.2`). UniProt accessions (World 3) never do. This single rule, checked in strict order, reliably separates the two.
+
+**What Nucleva fetches:** Sequence metadata (organism, gene region, sequence length, geographic location), plus the **actual DNA/RNA sequence in FASTA format**.
+
+**Database queried:** NCBI Entrez E-utilities (`esummary` + `efetch` on the `nuccore` database).
+
+**Output:** Excel "Sequence Records" sheet with metadata, plus a `.fasta` file containing all retrieved sequences.
+
+**FASTA output and MEGA:** The `.fasta` file Nucleva produces is directly compatible with MEGA, IQ-TREE, RAxML, and all standard phylogenetics tools. However, because different sequences may have different lengths (complete mitochondrial genomes vs. partial gene sequences), the sequences must be **aligned before tree-building**. In MEGA: open the `.fasta` file via `ALIGN → Edit/Build Alignment → Alignment → Align by MUSCLE`. Export the aligned file as FASTA, then open it for tree-building. This is standard bioinformatics practice — Nucleva delivers the sequences; MEGA aligns them.
+
+**Example use case:** You have 233 pig mitochondrial genome accessions (ON804887, MK858179, etc.) from a phylogeography paper. Nucleva retrieves all 233 sequences from NCBI and outputs a `.fasta` file ready to load into MEGA for phylogenetic tree construction.
+
+---
+
+### World 3 — Protein Records
+
+These are accession numbers for **protein sequences** deposited in UniProt.
+
+| Pattern | Example | Length |
+|---|---|---|
+| Old 6-character format | `P04637`, `Q9Y6K9` | Always 6 characters |
+| New 10-character format | `A0A022YWF9` | Always 10 characters |
+
+UniProt accessions never contain a version dot — this is what separates them from GenBank nucleotide accessions at classification time.
+
+**What Nucleva fetches:** Protein name, function, organism, reviewed/unreviewed status, plus the **protein sequence in FASTA format**.
+
+**Database queried:** UniProt REST API (`rest.uniprot.org/uniprotkb`).
+
+**Output:** Excel "Sequence Records" sheet with protein metadata, plus a `.fasta` file with amino acid sequences.
+
+**Example use case:** You have 52 UniProt accessions for human cancer-related proteins. Nucleva retrieves all 52 with full annotation and a FASTA file for structural/functional analysis.
+
+---
+
+## Mixed Files
+
+A single input file can contain all three world types mixed together. Nucleva detects and routes each accession independently:
+
+```
+samplefile2.xlsx (21 rows):
+  PRJNA1043666   → World 1 → 39,394 runs (BioProject with thousands of samples)
+  AF347015       → World 2 → mitochondrial sequence FASTA
+  P04637         → World 3 → TP53 protein sequence FASTA
+```
+
+Each accession gets the right treatment. One file in, all outputs out.
+
+---
+
+## Phase 2 — Galaxy Integration
+
+Phase 2 connects Nucleva's Phase 1 output directly to Galaxy, turning verified run accessions into a fully running analysis — with zero manual steps inside Galaxy.
+
+### What it does — 5 deliverables
+
+**Deliverable 1 — Auto-detect analysis type**
+Reads the `library_strategy` field fetched in Phase 1 for every sample and automatically determines which type of Galaxy workflow is appropriate:
+
+| library_strategy value | Auto-detected workflow type |
+|---|---|
+| `RNA-SEQ` | RNA-seq expression analysis (Salmon → limma-voom) |
+| `WGS` | Whole genome / variant calling (BWA-MEM → GATK) |
+| `ChIP-Seq` | ChIP-seq peak calling (Bowtie2 → MACS2) |
+| `ATAC-SEQ` | ATAC-seq (Bowtie2 → MACS2 ATAC mode) |
+| `AMPLICON` | Amplicon / metagenomics (QIIME2 / DADA2) |
+| Other | Flagged for manual selection |
+
+No user input needed — the workflow type is derived entirely from metadata already fetched in Phase 1.
+
+**Deliverable 2 — Auto-match reference genome**
+Instead of the researcher manually finding, downloading (often 3+ GB), and uploading a reference genome, Nucleva:
+1. Reads the species name fetched in Phase 1
+2. Queries the Galaxy server to check what genomes are already installed
+3. Maps the species to the correct genome build identifier (`dbkey`)
+
+Species covered include: Homo sapiens (hg38), Mus musculus (mm10), Bos taurus (bosTau9), Sus scrofa (susScr11), Drosophila melanogaster (dm6), Danio rerio (danRer11), and more. Falls back to Ensembl REST API if not pre-installed on Galaxy.
+
+**Deliverable 3 — Auto-generate SampleTable**
+Galaxy workflows require a structured metadata table mapping each run accession to its sample name and experimental group. Nucleva builds this automatically from Phase 1 output:
+
+```
+sample_name    run_accession    species
+SampleA        SRR12496221      Bos taurus
+SampleB        SRR12496273      Bos taurus
+```
+
+The file format (CSV vs TSV/tabular) is auto-detected by querying the target workflow's input step definition — so it always matches exactly what the workflow expects, eliminating the most common source of Galaxy submission errors.
+
+**Deliverable 4 — Cloud data fetching (zero download to your Mac)**
+Galaxy's own servers download the FASTQ files directly from ENA/NCBI using the run accessions. Nothing touches your computer. This saves local storage and bandwidth — for 200 samples of typical depth this would be 50-200 GB of data that never has to pass through your Mac.
+
+Implemented via Galaxy's built-in `Faster Download and Extract Reads in FASTQ` tool (fasterq-dump), invoked programmatically via the Galaxy API.
+
+**Deliverable 5 — Auto-invoke saved workflow (optional)**
+If you specify a workflow name with `--workflow "My Workflow Name"`, Nucleva:
+1. Finds that workflow in your Galaxy account by name
+2. Auto-detects whether its input expects a dataset or a text parameter
+3. Maps the SampleTable and run accessions to the correct input steps
+4. Invokes the workflow — analysis starts immediately in Galaxy
+
+### What World types go to Galaxy
+
+| World | Goes to Galaxy? | Why |
+|---|---|---|
+| World 1 (SRR/ERR/DRR) | ✅ Yes | Galaxy fetches FASTQ from run accessions |
+| World 2 (GenBank/RefSeq) | ❌ No | Already-assembled sequences → FASTA for MEGA/IQ-TREE |
+| World 3 (UniProt proteins) | ❌ No | Protein sequences → FASTA for structural tools |
+
+Only World 1 run accessions are sent to Galaxy. World 2/3 placeholders (`"N/A (sequence record, not a run)"` etc.) are automatically filtered out before any Galaxy submission — a two-layer filter ensures nothing invalid ever reaches Galaxy.
+
+### Architecture — `galaxy_bridge.py`
+
+```
+pipeline_export.py          ← reads Phase 1 output once, produces clean exports
+        ↓
+galaxy_bridge.py            ← Galaxy-specific translation layer
+  Stage A: Connect to Galaxy (API key from config.json)
+  Stage B: Detect workflow type from library_strategy
+  Stage C: Resolve reference genome (query Galaxy + Ensembl)
+  Stage D: Generate + upload SampleTable (correct format auto-detected)
+  Stage E: Submit run accessions via fasterq-dump tool
+  Stage F: (Optional) Find and invoke saved workflow by name
+        ↓
+Galaxy history created, data fetching running in background
+Direct link to Galaxy history printed to terminal
+```
+
+`pipeline_export.py` is the universal reader — it reads Phase 1's output once and produces three standard exports (`sample_summary`, `fastq_manifest`, `species_breakdown`) that any downstream tool can consume. Adding a new downstream tool (MEGA bridge, Nextflow bridge etc.) in future only requires writing a new thin bridge file, not re-reading Phase 1's output from scratch.
+
+### How to use Phase 2
+
+**Setup (once):**
+```bash
+cp config_template.json config.json
+# Edit config.json — add your Galaxy API key
+# Get it from: usegalaxy.org → User → Preferences → Manage API Key
+pip install bioblend
+```
+
+**Run with Galaxy submission:**
+```bash
+# Fetch + submit to Galaxy (creates new history automatically)
+python3 ena_pipeline.py --input your_file.xlsx --galaxy
+
+# Fetch + submit + auto-invoke a saved workflow
+python3 ena_pipeline.py --input your_file.xlsx --galaxy --workflow "wf_ricvi_gcid"
+
+# Submit results from a previous run (without re-fetching)
+python3 galaxy_bridge.py --results run_accessions_output.xlsx
+python3 galaxy_bridge.py --results run_accessions_output.xlsx --workflow "My Workflow"
+```
+
+**What you see in Galaxy:**
+A new history named `ENA_Pipeline_2026-07-03_14-30` appears in your Galaxy account containing:
+- Your run accessions being fetched as FASTQ datasets
+- The SampleTable uploaded and ready
+- (If `--workflow` specified) Your workflow already running on the data
+
+### Current status of Phase 2
+
+| Feature | Status | Notes |
+|---|---|---|
+| Workflow type auto-detection | ✅ Built | Reads `library_strategy` from Phase 1 output |
+| Reference genome resolution | ✅ Built | Queries Galaxy + Ensembl fallback |
+| SampleTable generation | ✅ Built | Format auto-matched to workflow input type |
+| Galaxy connection + history creation | ✅ Built | Uses `config.json` API key |
+| fasterq-dump submission | ✅ Built | Cloud-side FASTQ fetching |
+| World 2/3 filter (no invalid accessions to Galaxy) | ✅ Built and tested | Two-layer filter confirmed working |
+| Workflow auto-invocation | ✅ Built | Tested with `wf_ricvi_gcid` |
+| End-to-end live test (real Galaxy account) | ⚠️ Partial | SampleTable + column detection confirmed; FASTA reference upload hit Ensembl FTP issues |
+| Stage ordering fix (genome resolution after connect) | ✅ Fixed | Stage A (connect) now runs before Stage C (genome resolution) |
+
+### Known limitation
+
+Ensembl's FTP server has been intermittently unreliable when accessed from Galaxy's servers (two repeated failures observed). Workaround: upload the reference genome manually from your Mac, or use a reference genome already pre-installed on your Galaxy server instance. This is an Ensembl/Galaxy infrastructure issue, not a Nucleva bug.
+
+---
+
+---
+
+## Current Status
+
+| Phase | Component | Status |
+|---|---|---|
+| Phase 1 | Accession resolver (`ena_pipeline.py`) | ✅ Built and tested on real data |
+| Phase 1 | Multi-file parallel processing (up to 10 files) | ✅ Built and tested |
+| Phase 1 | Species verification (World 1/2/3) | ✅ Built and tested |
+| Phase 1 | FASTA output (World 2/3) | ✅ Built and tested |
+| Phase 2 | Galaxy bridge (`galaxy_bridge.py`) | ⚠️ Built, not fully verified end-to-end |
+| Phase 3 | Web app — Foundation (FastAPI, DB, config) | ✅ Day 1 complete |
+| Phase 3 | Web app — Authentication (signup, verify, login, JWT) | ✅ Day 2 complete |
+| Phase 3 | Web app — Pipeline integration (classify, file read, job tracking) | ✅ Day 3 complete |
+| Phase 3 | Web app — Real database fetch (ENA/NCBI/DDBJ/UniProt calls) | 🔲 Day 4 — next |
+| Phase 3 | Web app — Galaxy integration as API endpoint | 🔲 Day 5 |
+| Phase 3 | Web app — Frontend UI | 🔲 Day 6 |
+
+---
+
+## Running the Script (Phase 1 — Available Now)
+
+```bash
+# Setup (once)
+cd ~/Desktop/ena_pipeline
+python3 -m venv venv
+source venv/bin/activate
+pip install requests pandas openpyxl pymupdf
+
+# Single file
+python3 ena_pipeline.py --input your_file.xlsx
+
+# Multiple files in parallel (up to 10)
+python3 ena_pipeline.py --input file1.xlsx file2.docx file3.pdf
+
+# With Galaxy submission
+python3 ena_pipeline.py --input file.xlsx --galaxy --workflow "My Workflow"
+
+# Resume interrupted run
+python3 ena_pipeline.py --input file.xlsx --resume
+```
+
+---
+
+## Running the Web App (Phase 3 — Local Development)
+
+```bash
+# Setup (once)
+cd /path/to/nucleva
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+cp config_template.json config.json
+# Edit config.json — add your secret key
+
+# Start the server
+uvicorn app.main:app --reload --port 8089
+
+# API docs (auto-generated)
+open http://127.0.0.1:8089/docs
+```
+
+---
+
+## API Endpoints (Day 3)
+
+### Authentication
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| POST | `/auth/signup` | No | Register. Returns verification link (printed to console in dev mode) |
+| GET | `/auth/verify?token=...` | No | Activate account via email token |
+| POST | `/auth/login` | No | Returns signed JWT |
+| GET | `/auth/me` | Bearer JWT | Current user profile + trial status |
+
+### Jobs
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| POST | `/jobs/submit` | Bearer JWT | Upload file → parse → classify → create job. Enforces 5-run trial limit |
+| GET | `/jobs/{job_id}` | Bearer JWT | Status + metadata for one job |
+| GET | `/jobs/` | Bearer JWT | All jobs for current user |
+
+### System
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/health` | No | `{"status": "healthy"}` |
+
+---
+
+## Technology Stack
+
+| Layer | Choice |
+|---|---|
+| Core pipeline | Python 3.10+ |
+| HTTP / concurrency | `requests` + `ThreadPoolExecutor` |
+| Data | `pandas`, `openpyxl` |
+| Document parsing | `zipfile` + `xml.etree` (.docx), `pymupdf` (.pdf) |
+| Web framework | FastAPI + Uvicorn |
+| Database | SQLite via SQLAlchemy (development) |
+| Auth | JWT (`python-jose`) + bcrypt |
+| Galaxy integration | Custom REST client + optional `bioblend` |
+
+---
+
+## File Structure
+
+```
+ena_pipeline/               ← Phase 1 script (standalone)
+├── ena_pipeline.py
+├── galaxy_bridge.py
+├── pipeline_export.py
+├── config.json             ← NEVER share
+└── config_template.json
+
+nucleva/                    ← Phase 3 web app
+├── config.json             ← NEVER share
+├── config_template.json
+├── requirements.txt
+├── nucleva.db              ← Auto-created
+├── uploads/                ← Per-user uploaded files
+└── app/
+    ├── main.py
+    ├── config.py
+    ├── database.py
+    ├── models.py
+    ├── auth.py
+    ├── schemas.py
+    ├── routers/
+    │   ├── auth.py
+    │   └── jobs.py
+    └── pipeline/
+        ├── classifier.py   ← World 1/2/3 classification
+        ├── file_reader.py  ← Excel/Word/TXT parsing
+        └── runner.py       ← Job orchestration
+```
+
+---
+
+## Security
+
+- Passwords hashed with bcrypt (never stored in plain text)
+- JWT sessions signed with HS256, configurable expiry
+- Email verification required before login
+- Trial limits enforced server-side (cannot be bypassed by client)
+- File uploads: extension whitelist + filename sanitization
+- All secrets in `config.json` (gitignored) — never in code
+- All job queries filter by `user_id` — users can only see their own data
+
+---
+
+## Terms & Data Ownership
+
+**NUCLEVA is a pipeline tool that retrieves sequence data from public repositories. NUCLEVA does not own, claim copyright over, or license the retrieved biological sequence data.**
+
+- **Software ownership:** The NUCLEVA software application, code, interface designs, and pipeline logic are owned by **Eesha Joshi** (© 2026 Eesha Joshi. All rights reserved).
+- **Sequence data ownership:** All genomic, transcriptomic, proteomic, and scientific data retrieved through NUCLEVA originates from third-party public repositories (NCBI, ENA, DDBJ, UniProt) and belongs to the public domain or is distributed under their respective source licenses (e.g. CC BY 4.0).
+- Users of NUCLEVA are solely responsible for complying with the licensing terms, attribution guidelines, and copyright notices of the respective source databases.
+- For more details, see the full [TERMS_OF_SERVICE.md](TERMS_OF_SERVICE.md).
+
+---
+
+## Cross-References
+
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — system design and data flow
+- [`PROJECT_HISTORY.md`](PROJECT_HISTORY.md) — full development narrative
+- [`DECISIONS.md`](DECISIONS.md) — reasoning behind every major choice
+- [`TODO.md`](TODO.md) — prioritized task list
+- [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) — active bugs and gaps
+- [`docs/SECURITY.md`](docs/SECURITY.md) — credential and key management
+- [`TERMS_OF_SERVICE.md`](TERMS_OF_SERVICE.md) — software license and sequence data disclaimer
+
