@@ -1213,6 +1213,91 @@ def fetch_all(accessions: list, expected_species: dict,
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# SHARED FASTA EXPORT  (single source of truth — see PHASE0_BRIEF Task 0)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Both the CLI (World 2 GenBank/RefSeq) and, going forward, the web app
+# (World 3 UniProt) write FASTA through these two functions so the formatting
+# bug fixed here cannot reappear in a second, drifted implementation.
+#
+# Standard sequence line width. NCBI efetch already returns 70-col wrapping;
+# UniProt returns 60. We re-wrap everything to this width so output is
+# consistent regardless of source.
+FASTA_WRAP_WIDTH = 70
+
+
+def format_fasta_record(raw_fasta: str, width: int = FASTA_WRAP_WIDTH) -> str:
+    """
+    Normalize a raw FASTA string (as returned by NCBI efetch / UniProt REST)
+    into canonical form:
+
+      - a ``>`` header line, followed by
+      - sequence lines hard-wrapped at ``width`` characters (the final,
+        shorter line is emitted as-is — no padding, no truncation),
+      - NO blank lines anywhere,
+      - NO trailing newline (the writer joins records and adds the single
+        terminating newline).
+
+    Handles input containing one *or more* records. Returns "" for empty /
+    "N/A" input so the writer can skip it.
+    """
+    if not raw_fasta or raw_fasta == "N/A":
+        return ""
+
+    # Parse into (header, concatenated-sequence) pairs, discarding the source's
+    # own line breaks and any stray blank lines.
+    records = []
+    header = None
+    seq_parts = []
+    for line in raw_fasta.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith(">"):
+            if header is not None:
+                records.append((header, "".join(seq_parts)))
+            header = line
+            seq_parts = []
+        else:
+            seq_parts.append(line)
+    if header is not None:
+        records.append((header, "".join(seq_parts)))
+
+    out_lines = []
+    for hdr, seq in records:
+        out_lines.append(hdr)
+        for i in range(0, len(seq), width):
+            out_lines.append(seq[i:i + width])
+    return "\n".join(out_lines)
+
+
+def write_fasta_file(raw_records, path, width: int = FASTA_WRAP_WIDTH) -> int:
+    """
+    Write ``raw_records`` (an iterable of raw FASTA strings) to ``path`` as a
+    single well-formed multi-record FASTA file:
+
+      - records written back-to-back — the ``>`` header of record N+1 directly
+        follows the last sequence line of record N, with ZERO blank lines,
+      - the file ends with exactly one trailing newline,
+      - every record re-wrapped to ``width`` columns.
+
+    Returns the number of records actually written (empty / "N/A" skipped).
+    """
+    blocks = []
+    for raw in raw_records:
+        block = format_fasta_record(raw, width)
+        if block:
+            blocks.append(block)
+
+    with open(path, "w") as fh:
+        if blocks:
+            fh.write("\n".join(blocks))
+            fh.write("\n")
+
+    return len(blocks)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # STEP 3 — SAVE RESULTS TO EXCEL
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -1359,11 +1444,13 @@ def save_results(df: pd.DataFrame, output_path: str, has_species: bool):
     fasta_path = None
     if not ok_world2.empty and "_fasta_full" in ok_world2.columns:
         fasta_path = str(Path(output_path).with_suffix("")) + "_sequences.fasta"
-        with open(fasta_path, "w") as fh:
-            for _, row in ok_world2.iterrows():
-                seq = row.get("_fasta_full", "")
-                if seq and seq != "N/A":
-                    fh.write(seq + "\n\n")
+        # Use the shared writer so records are back-to-back with no blank line
+        # separators (previously wrote "seq + '\n\n'", producing exactly one
+        # blank line per record — see PHASE0_BRIEF Task 0).
+        write_fasta_file(
+            (row.get("_fasta_full", "") for _, row in ok_world2.iterrows()),
+            fasta_path,
+        )
 
     # Terminal summary
     print(f"  ✓ Saved successfully!\n")
