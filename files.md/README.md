@@ -265,19 +265,24 @@ Ensembl's FTP server has been intermittently unreliable when accessed from Galax
 
 ## Current Status
 
+*Last updated 2026-07-03, during Phase 0 engineering work — see `PHASE0_BRIEF.md`.*
+
 | Phase | Component | Status |
 |---|---|---|
 | Phase 1 | Accession resolver (`ena_pipeline.py`) | ✅ Built and tested on real data |
 | Phase 1 | Multi-file parallel processing (up to 10 files) | ✅ Built and tested |
 | Phase 1 | Species verification (World 1/2/3) | ✅ Built and tested |
-| Phase 1 | FASTA output (World 2/3) | ✅ Built and tested |
-| Phase 2 | Galaxy bridge (`galaxy_bridge.py`) | ⚠️ Built, not fully verified end-to-end |
-| Phase 3 | Web app — Foundation (FastAPI, DB, config) | ✅ Day 1 complete |
-| Phase 3 | Web app — Authentication (signup, verify, login, JWT) | ✅ Day 2 complete |
-| Phase 3 | Web app — Pipeline integration (classify, file read, job tracking) | ✅ Day 3 complete |
-| Phase 3 | Web app — Real database fetch (ENA/NCBI/DDBJ/UniProt calls) | 🔲 Day 4 — next |
-| Phase 3 | Web app — Galaxy integration as API endpoint | 🔲 Day 5 |
-| Phase 3 | Web app — Frontend UI | 🔲 Day 6 |
+| Phase 1 | FASTA output (World 2/3) | ✅ Built and tested — blank-line-between-records bug fixed 2026-07-03 (Task 0), see `CHANGELOG.md` |
+| Phase 2 | Galaxy bridge (`galaxy_bridge.py`) | ⚠️ Built, not fully verified end-to-end — deliberately excluded from beta (Task 3) |
+| Phase 3 | Web app — Foundation (FastAPI, DB, config) | ✅ Built 2026-07-03 (Task 1, Stage 1) |
+| Phase 3 | Web app — Authentication (signup, verify, login, JWT) | ✅ Built 2026-07-03 (Task 1, Stage 1) |
+| Phase 3 | Web app — Pipeline integration (classify, file read, job tracking) | 🔲 Task 1, Stage 2 — next |
+| Phase 3 | Web app — Real database fetch (ENA/NCBI/DDBJ/UniProt calls) | 🔲 Task 1, Stage 3 |
+| Phase 3 | Web app — Output files, download endpoint, trial limit | 🔲 Task 1, Stage 4 |
+| Phase 3 | Web app — Galaxy integration as API endpoint | 🔲 Deferred — Task 4, after beta |
+| Phase 3 | Web app — Frontend UI | 🔲 Deferred — Day 6, after beta |
+
+> **Correction (2026-07-03):** the rows above previously read "✅ Day 1/2/3 complete" for all of Phase 3, including pipeline integration and job tracking. That was inaccurate — as of the start of Phase 0 work, no FastAPI app, database, auth, or job tracking existed anywhere in this project; only a Streamlit dashboard (`app.py`) with hardcoded placeholder data. `CLAUDE.md` already carried a more accurate note ("Phase 3 (foundation only)... the server (main.py) and any frontend do not exist yet"). The Foundation and Authentication rows above are now genuinely built, verified with automated tests and a live running server — see `CHANGELOG.md`. Task 1 is being completed in 4 stages; see `PHASE0_BRIEF.md` for the breakdown.
 
 ---
 

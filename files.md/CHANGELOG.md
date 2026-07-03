@@ -8,6 +8,44 @@ This project follows the spirit of [Semantic Versioning](https://semver.org/): `
 
 ## [Unreleased]
 
+### Added — 2026-07-03 (Phase 0, Task 1, Stage 1 of 4)
+- `nucleva/` — new FastAPI web app foundation. Previously did not exist as
+  running code anywhere in the project (only a Streamlit dashboard with
+  mocked placeholder data); README/ARCHITECTURE docs describing it as
+  partially built were inaccurate. See `README.md` "Current Status" for the
+  correction.
+- SQLite database via SQLAlchemy (`nucleva/app/database.py`, `models.py`).
+- `User` model with bcrypt-hashed passwords (bcrypt used directly, not
+  `passlib`, which is unmaintained and breaks against bcrypt>=4.x).
+- JWT authentication (`python-jose`, HS256): `POST /auth/signup`,
+  `GET /auth/verify`, `POST /auth/login`, `GET /auth/me`, `GET /health`.
+  Email verification is dev-mode only for now — link is printed/returned
+  rather than emailed, since no email service is wired up yet.
+- `trial_runs_used` column added to `User` now (ahead of Stages 3-4 actually
+  using it) to avoid a later schema migration.
+- 10 passing integration tests (`nucleva/tests/test_auth.py`) plus manual
+  end-to-end verification against a live running server.
+- Remaining Task 1 work (file upload + job tracking, real database fetching,
+  output files/download endpoint, trial-limit enforcement) tracked as
+  Stages 2-4 — see `PHASE0_BRIEF.md`.
+
+### Fixed — 2026-07-03 (Phase 0, Task 0)
+- FASTA export wrote an extra blank line between every record
+  (`fh.write(seq + "\n\n")`), confirmed via a real 231-record export file
+  (231 records, 231 blank lines, a perfect 1-to-1 match). Many alignment
+  tools treat a blank line as a record boundary rather than ignorable
+  whitespace, silently corrupting downstream alignments.
+- Introduced `format_fasta_record()` / `write_fasta_file()` in
+  `ena_pipeline.py` as the single shared FASTA export path, so the CLI and
+  future web app export both go through the same fix point. Records are now
+  written back-to-back with zero blank lines, consistently re-wrapped at 70
+  columns, file ends with exactly one trailing newline.
+- Verified: 12 passing tests (`tests/test_fasta_export.py`) including a
+  regression fixture (`tests/fixtures/pigs_trimmed_buggy.fasta`); re-ran the
+  original 231-record bug file through the fix (231 blank lines → 0); and a
+  manual MUSCLE 5.3 alignment of fixed output showed clean record boundaries
+  with no corruption/gap artifacts.
+
 ### Known issues carried forward — see `docs/KNOWN_ISSUES.md`
 - Stage-ordering bug in Galaxy reference-genome resolution (resolver needs a connected Galaxy client that isn't established until a later stage)
 - Hardcoded NCBI API key present directly in `ena_pipeline.py` — needs to move to `config.json` and be rotated

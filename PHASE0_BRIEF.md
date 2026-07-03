@@ -37,6 +37,13 @@ reuse that logic rather than reimplementing it inside the web app.
 
 ## TASK 0 (P0, do first): Fix the FASTA output formatting bug
 
+> **Status (2026-07-03): DONE.** Fixed in `ena_pipeline.py` via shared
+> `format_fasta_record()`/`write_fasta_file()` functions. All acceptance
+> criteria met: 12 automated tests passing, regression fixture in
+> `tests/fixtures/`, the original 231-record bug file re-run with 231 blank
+> lines → 0, and a manual MUSCLE 5.3 alignment confirming clean record
+> boundaries. See `CHANGELOG.md` for full detail.
+
 ### Confirmed defect
 
 Comparing the app's FASTA output (`Pigs1.fasta`, 231 records) against a
@@ -143,6 +150,27 @@ before patching — don't guess-and-check.
 ---
 
 ## TASK 1 (P0, blocking): Wire real database fetching into the web app
+
+> **Status (2026-07-03): IN PROGRESS — Stage 1 of 4 complete.**
+>
+> This task assumed an existing FastAPI web app with auth and job tracking
+> already built ("Day 1-3 complete" per the old README table). That app did
+> not exist anywhere in the project when this work started — only a
+> Streamlit dashboard (`app.py`) with hardcoded placeholder fetch data.
+> `CLAUDE.md` already carried a more accurate note to this effect. See the
+> corrected `README.md` "Current Status" table for detail.
+>
+> Being built in 4 stages, confirmed with the user, one check-in per stage:
+> - **Stage 1 — DONE:** FastAPI foundation, SQLite database, signup/verify/
+>   login/JWT auth (`nucleva/`). 10 passing tests + manual live-server
+>   verification. See `CHANGELOG.md`.
+> - **Stage 2 — next:** file upload + job model + accession classification
+>   (reusing `ena_pipeline.py`'s `read_input_file`/`classify_accession`).
+>   Still no live external database calls at this stage.
+> - **Stage 3:** wire in real ENA → NCBI SRA → DDBJ / Entrez / UniProt
+>   fetching (requirements 1, 2, 6, 7 below), reusing the CLI's fetch logic.
+> - **Stage 4:** output generation, download endpoint, trial-limit
+>   enforcement, and the acceptance-criteria tests below (requirements 3-5).
 
 ### Goal
 
