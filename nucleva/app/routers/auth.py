@@ -1,0 +1,86 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# AUTH ROUTES — /auth/signup, /auth/verify, /auth/login, /auth/me
+# ─────────────────────────────────────────────────────────────────────────────
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+
+from .. import models, schemas
+from ..auth import create_access_token, get_current_user, hash_password, verify_password
+from ..config import TRIAL_RUN_LIMIT
+from ..database import get_db
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.post("/signup", response_model=schemas.SignupResponse, status_code=status.HTTP_201_CREATED)
+def signup(payload: schemas.SignupRequest, db: Session = Depends(get_db)):
+    existing = db.query(models.User).filter(models.User.email == payload.email).first()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An account with this email already exists.",
+        )
+
+    user = models.User(
+        email=payload.email,
+        password_hash=hash_password(payload.password),
+        verification_token=models.generate_verification_token(),
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    # Dev mode: no email service wired up yet, so the verification link is
+    # returned directly (and printed) instead of emailed.
+    verification_link = f"/auth/verify?token={user.verification_token}"
+    print(f"[dev] Verification link for {user.email}: {verification_link}")
+
+    return schemas.SignupResponse(
+        message="Account created. Verify your email to log in.",
+        verification_link=verification_link,
+    )
+
+
+@router.get("/verify")
+def verify(token: str, db: Session = Depends(get_db)):
+    user = db.query(models.User).filter(models.User.verification_token == token).first()
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification link.",
+        )
+    user.is_verified = True
+    user.verification_token = None
+    db.commit()
+    return {"message": "Email verified. You can now log in."}
+
+
+@router.post("/login", response_model=schemas.TokenResponse)
+def login(payload: schemas.LoginRequest, db: Session = Depends(get_db)):
+    user = db.query(models.User).filter(models.User.email == payload.email).first()
+    invalid_credentials = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Incorrect email or password.",
+    )
+    if user is None or not verify_password(payload.password, user.password_hash):
+        raise invalid_credentials
+    if not user.is_verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Please verify your email before logging in.",
+        )
+
+    token = create_access_token(user.id)
+    return schemas.TokenResponse(access_token=token)
+
+
+@router.get("/me", response_model=schemas.UserOut)
+def me(current_user: models.User = Depends(get_current_user)):
+    return schemas.UserOut(
+        id=current_user.id,
+        email=current_user.email,
+        is_verified=current_user.is_verified,
+        created_at=current_user.created_at,
+        trial_runs_used=current_user.trial_runs_used,
+        trial_run_limit=TRIAL_RUN_LIMIT,
+    )

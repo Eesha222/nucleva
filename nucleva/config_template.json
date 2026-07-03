@@ -1,0 +1,5 @@
+{
+  "secret_key": "PASTE_A_RANDOM_SECRET_KEY_HERE",
+  "access_token_expire_minutes": 60,
+  "trial_run_limit": 5
+}

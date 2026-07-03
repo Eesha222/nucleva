@@ -1,0 +1,45 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# CONFIGURATION
+# ─────────────────────────────────────────────────────────────────────────────
+"""
+Loads nucleva/config.json (gitignored, holds real secrets) with a fallback to
+a dev-only default so a fresh checkout runs immediately without setup.
+
+Mirrors ena_pipeline.py's own config.json / config_template.json pattern:
+keep secrets out of code, keep a shareable template in the repo.
+"""
+import json
+import secrets
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent  # nucleva/
+CONFIG_PATH = BASE_DIR / "config.json"
+DB_PATH = BASE_DIR / "nucleva.db"
+UPLOADS_DIR = BASE_DIR / "uploads"
+
+_DEV_DEFAULT_SECRET = "dev-only-insecure-secret-" + secrets.token_hex(8)
+
+
+def _load_config() -> dict:
+    if CONFIG_PATH.exists():
+        with open(CONFIG_PATH) as f:
+            return json.load(f)
+    print(
+        "⚠️  nucleva/config.json not found — using a generated dev-only JWT "
+        "secret. Copy config_template.json to config.json and set a real "
+        "secret_key before this app is exposed to real users (see Task 3: "
+        "rotate secrets before beta)."
+    )
+    return {}
+
+
+_cfg = _load_config()
+
+SECRET_KEY: str = _cfg.get("secret_key") or _DEV_DEFAULT_SECRET
+JWT_ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES: int = _cfg.get("access_token_expire_minutes", 60)
+TRIAL_RUN_LIMIT: int = _cfg.get("trial_run_limit", 5)
+
+DATABASE_URL = f"sqlite:///{DB_PATH}"
+
+UPLOADS_DIR.mkdir(exist_ok=True)
