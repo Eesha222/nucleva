@@ -265,7 +265,7 @@ Ensembl's FTP server has been intermittently unreliable when accessed from Galax
 
 ## Current Status
 
-*Last updated 2026-07-03, during Phase 0 engineering work — see `PHASE0_BRIEF.md`.*
+*Last updated 2026-07-04, during Phase 0 engineering work — see `PHASE0_BRIEF.md`.*
 
 | Phase | Component | Status |
 |---|---|---|
@@ -273,16 +273,19 @@ Ensembl's FTP server has been intermittently unreliable when accessed from Galax
 | Phase 1 | Multi-file parallel processing (up to 10 files) | ✅ Built and tested |
 | Phase 1 | Species verification (World 1/2/3) | ✅ Built and tested |
 | Phase 1 | FASTA output (World 2/3) | ✅ Built and tested — blank-line-between-records bug fixed 2026-07-03 (Task 0), see `CHANGELOG.md` |
+| Phase 1 | Global NCBI Entrez rate limiter (`rate_limiter.py`) | ✅ Built 2026-07-04 (Task 1, Stage 3) — also fixes a pre-existing bug where the CLI never used its full 10/sec allowance even with an API key configured |
 | Phase 2 | Galaxy bridge (`galaxy_bridge.py`) | ⚠️ Built, not fully verified end-to-end — deliberately excluded from beta (Task 3) |
 | Phase 3 | Web app — Foundation (FastAPI, DB, config) | ✅ Built 2026-07-03 (Task 1, Stage 1) |
 | Phase 3 | Web app — Authentication (signup, verify, login, JWT) | ✅ Built 2026-07-03 (Task 1, Stage 1) |
-| Phase 3 | Web app — Pipeline integration (classify, file read, job tracking) | 🔲 Task 1, Stage 2 — next |
-| Phase 3 | Web app — Real database fetch (ENA/NCBI/DDBJ/UniProt calls) | 🔲 Task 1, Stage 3 |
-| Phase 3 | Web app — Output files, download endpoint, trial limit | 🔲 Task 1, Stage 4 |
+| Phase 3 | Web app — Pipeline integration (classify, file read, job tracking) | ✅ Built 2026-07-04 (Task 1, Stage 2) |
+| Phase 3 | Web app — Real database fetch (ENA/NCBI/DDBJ/Entrez/UniProt calls) | ✅ Built and verified 2026-07-04 (Task 1, Stage 3) |
+| Phase 3 | Web app — Output files, download endpoint, trial limit | 🔲 Task 1, Stage 4 — last remaining piece of Task 1, not yet started |
 | Phase 3 | Web app — Galaxy integration as API endpoint | 🔲 Deferred — Task 4, after beta |
 | Phase 3 | Web app — Frontend UI | 🔲 Deferred — Day 6, after beta |
 
 > **Correction (2026-07-03):** the rows above previously read "✅ Day 1/2/3 complete" for all of Phase 3, including pipeline integration and job tracking. That was inaccurate — as of the start of Phase 0 work, no FastAPI app, database, auth, or job tracking existed anywhere in this project; only a Streamlit dashboard (`app.py`) with hardcoded placeholder data. `CLAUDE.md` already carried a more accurate note ("Phase 3 (foundation only)... the server (main.py) and any frontend do not exist yet"). The Foundation and Authentication rows above are now genuinely built, verified with automated tests and a live running server — see `CHANGELOG.md`. Task 1 is being completed in 4 stages; see `PHASE0_BRIEF.md` for the breakdown.
+>
+> **What "built and verified" means for Task 1 Stage 3 (2026-07-04):** two distinct kinds of verification, not just one. (1) **35 automated tests passing** project-wide (6 of them new for Stage 3), all deterministic — the fetch step itself is monkeypatched with a fake in the automated suite specifically so tests don't depend on live network availability or NCBI/ENA/DDBJ/UniProt actually being reachable at test-run time. (2) **A real, live end-to-end run against the actual external APIs** — not mocked — submitted through a running `uvicorn` server: a genuine mixed-world file (a real SRA run accession, a real RefSeq accession, a real UniProt accession, and one fabricated invalid accession) came back with job status correctly `partial` (3 found, 1 correctly `not_found`), and the species-verification logic correctly caught a genuine mismatch on real data (the RefSeq accession used, `NC_045512.2`, is the SARS-CoV-2 reference genome — its real organism did not match the "Homo sapiens" declared in the test file). Both kinds of verification are recorded in full detail in `CHANGELOG.md`. Task 1 Stage 4 (output files, download endpoint, trial-limit enforcement, and the formal acceptance-criteria tests from `PHASE0_BRIEF.md`) is the only remaining piece of Task 1 and has not yet been started.
 
 ---
 

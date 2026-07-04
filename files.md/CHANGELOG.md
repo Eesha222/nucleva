@@ -8,6 +8,203 @@ This project follows the spirit of [Semantic Versioning](https://semver.org/): `
 
 ## [Unreleased]
 
+### Added — 2026-07-04 (Phase 0, Task 1, Stage 3 of 4 — job execution)
+- `nucleva/app/pipeline/runner.py` — `run_job(job_id)`, the function that
+  actually executes a submitted job's fetch step. `POST /jobs/submit` now
+  enqueues this as a FastAPI `BackgroundTasks` task immediately after
+  creating the job, so the HTTP response returns instantly (confirmed
+  0.015s against a live server) while the real fetching happens afterward.
+- **Why `BackgroundTasks` and not `asyncio`**: the reused fetch logic
+  (`requests` + `ThreadPoolExecutor`, unchanged from `ena_pipeline.py`) is
+  synchronous, blocking I/O. Calling it directly inside an `async def`
+  route would block the event loop for every other request on the server
+  while one job fetched. `BackgroundTasks` hands a plain sync function to
+  Starlette's threadpool instead, which keeps the rest of the API
+  responsive. This is the "simplest, adequate for beta-scale concurrency"
+  option named directly in `PHASE0_BRIEF.md` Task 1 requirement #2.
+- **Concurrency model inside one job**: `run_job()` fetches every accession
+  in a job concurrently via `ThreadPoolExecutor(max_workers=MAX_WORKERS)` —
+  the exact same 15-worker pattern `ena_pipeline.py`'s own `fetch_all()`
+  already uses for the CLI, reused rather than inventing new concurrency
+  logic. **Database writes are single-threaded**, however: worker threads
+  only perform the network fetch and return a result; the one background-
+  task thread that owns the DB session processes each future's result via
+  `as_completed()` and writes it, one at a time, as it completes.
+  SQLAlchemy sessions are not safe for concurrent use across threads, so
+  this separation (concurrent fetch, serial DB write) is required for
+  correctness, not just a stylistic choice.
+- **Job status lifecycle** (`nucleva/app/models.py` `Job.status`):
+  `queued -> running -> completed | failed | partial`. Set to `"running"`
+  as soon as the background task starts, then rolled up from every
+  accession's individual outcome once all fetches finish: `"completed"` if
+  every accession was found, `"failed"` if none were, `"partial"`
+  otherwise — so a 200-accession job with 3 failures is correctly marked
+  `partial`, not `failed` (PHASE0_BRIEF Task 1 requirement #3).
+- **Per-accession status** (`JobAccession.status`): `found` / `not_found` /
+  `error`. `error` is a new state not present in `ena_pipeline.py`'s own
+  fetch functions (which fold every failure mode into `NOT_FOUND`) — it's
+  raised one level up, in `runner.py`'s `_fetch_safe()` wrapper, and only
+  fires if `fetch_one_routed()` itself raises an unexpected exception for
+  that one accession (a genuine bug or unhandled edge case), as opposed to
+  a clean "tried ENA/NCBI/DDBJ, genuinely not there" result. The raw
+  exception message is stored in the new `JobAccession.result_data` column
+  alongside every other accession's raw fetch result.
+- **Crash safety net**: if anything unexpected fails during the whole fetch
+  step (not just one accession), `run_job()` catches it, prints the error,
+  and marks the job `"failed"` rather than leaving it stuck on `"running"`
+  forever — because to a tester that would look identical to the server
+  having silently died mid-job, with no way to tell the difference or
+  retry.
+- `nucleva/app/pipeline/fetchers.py` — thin bridge importing
+  `fetch_one_routed` and `MAX_WORKERS` directly from `ena_pipeline.py`
+  (same reuse pattern as Stage 2's `classify.py`), rather than duplicating
+  the dispatch logic. This is also what makes the rate limiter below
+  genuinely global: `fetch_one_routed()`'s World 2 path already goes
+  through `ena_pipeline.py`'s module-level `entrez_rate_limiter`, and since
+  this bridge module is only ever imported once per running FastAPI
+  process, every job from every user shares that same limiter instance.
+- 6 new automated tests (`nucleva/tests/test_runner.py`), all using a
+  monkeypatched fake `fetch_one_routed` for determinism (see "Two test-
+  isolation bugs" below for why real network calls in the automated suite
+  were rejected) — completed/failed/partial status rollup, per-accession
+  `error` on an unexpected exception, and the crash-safety-net path. 35
+  automated tests passing project-wide.
+- **Live verification against real external APIs** (not mocked): submitted
+  a real mixed-world file — a genuine SRA run accession (`SRR000001`,
+  World 1 → ENA), a genuine RefSeq accession (`NC_045512.2`, the SARS-CoV-2
+  reference genome, World 2 → NCBI Entrez), a genuine UniProt accession
+  (`P69905`, World 3 → UniProt REST), and one fabricated WGS-style
+  accession (`ZZZZ99999999`, World 2, expected not to exist) — against a
+  live `uvicorn` server. Result: job correctly landed on `partial` status
+  (3 `found`, 1 `not_found`), and the pipeline correctly flagged a genuine
+  species mismatch on real data (`NC_045512.2` is *Severe acute respiratory
+  syndrome coronavirus 2*, not the "Homo sapiens" declared in the test
+  file's species column) — proof the species-verification logic (D-002)
+  still works correctly end-to-end through the new web app path, not just
+  in the original CLI. This also resolves `docs/KNOWN_ISSUES.md` K-006:
+  World 2 (NCBI Entrez) live network behavior is now confirmed working,
+  alongside World 3 (UniProt), which was already confirmed in an earlier
+  Phase 1 session.
+- **Two test-isolation bugs found and fixed** (in test setup, not
+  application code) while carrying out the live verification above:
+  1. `run_job()` opens its own SQLAlchemy session directly via
+     `SessionLocal()` — the correct, standard pattern for `BackgroundTasks`
+     work, since FastAPI's `Depends()` override mechanism (used to swap in
+     an isolated test database for regular request handling) only applies
+     within request handling, not background tasks. Without accounting for
+     this, every test that submitted a job had its background task silently
+     write status updates to the **real** `nucleva/nucleva.db` on disk
+     instead of the test's isolated temp database, while the test's own
+     `GET` request (correctly routed through the override) read from the
+     isolated one — so every job appeared stuck on `"queued"` from the
+     test's point of view. **Fixed** by monkeypatching
+     `nucleva.app.pipeline.runner.SessionLocal` to the same test session
+     factory inside the `client` test fixture
+     (`nucleva/tests/conftest.py`). Confirmed by direct inspection that no
+     actual test data had leaked into the real database (all affected
+     queries returned no matching row and no-opped, since the job IDs only
+     existed in the isolated test database).
+  2. The same class of bug existed for uploaded files: `POST /jobs/submit`
+     writes to `config.UPLOADS_DIR` directly (also not dependency-injected),
+     so every automated test run since Stage 2 was introduced had been
+     silently writing real files into the real `nucleva/uploads/` directory
+     with no cleanup. **Fixed** the same way — monkeypatching
+     `nucleva.app.routers.jobs.UPLOADS_DIR` to a per-test temp directory in
+     the same fixture. ~29 accumulated stray files from earlier test runs
+     this session were found and deleted as part of this fix.
+
+### Added — 2026-07-04 (Phase 0, Task 1, Stage 3 of 4 — global rate limiter)
+- `rate_limiter.py` (new file, repo root) — `SlidingWindowRateLimiter`, a
+  generic, dependency-free rate limiter enforcing "no more than N calls to
+  `.acquire()` in any trailing 1-second window." Placed at the repo root
+  (not inside `nucleva/`) specifically so the dependency direction stays
+  one-way: `nucleva` already imports from `ena_pipeline.py` (Stage 2's
+  `classify.py` pattern), and this keeps the CLI script from ever needing
+  to import anything from the web app's package.
+- **In `ena_pipeline.py`**: replaced `_entrez_semaphore =
+  threading.Semaphore(MAX_WORKERS_ENTREZ)` — a concurrency cap, not an
+  actual rate cap — with `entrez_rate_limiter =
+  SlidingWindowRateLimiter(ENTREZ_RATE_WITH_KEY if NCBI_API_KEY else
+  ENTREZ_RATE_NO_KEY)`, and updated `fetch_one_world2()`'s single call site
+  accordingly. No changes to classification, the ENA→NCBI→DDBJ fallback
+  order, or retry logic — confined entirely to the Entrez throttling
+  mechanism. Diff reviewed line-by-line with the project owner before
+  committing (touches the original CLI script directly).
+- **Bug fixed as part of this same change**: `MAX_WORKERS_ENTREZ` was
+  hardcoded to `3` regardless of whether an NCBI API key was configured, so
+  the CLI never actually used NCBI's faster 10-requests/sec allowance even
+  when a real key was present in `config.json` — it was silently
+  rate-limiting itself 3x more aggressively than necessary. Replaced with
+  two explicit constants, `ENTREZ_RATE_NO_KEY = 3` and
+  `ENTREZ_RATE_WITH_KEY = 10`, selected dynamically based on whether
+  `NCBI_API_KEY` is set.
+- **Why this had to happen now, in Stage 3, not deferred**: the original
+  per-process semaphore only throttled Entrez calls within one Python
+  process. The web app can run many jobs from many different users
+  concurrently within a *single* `uvicorn` process — up to 10 simultaneous
+  jobs, each internally capable of issuing several concurrent Entrez calls,
+  could collectively have exceeded NCBI's actual rate limit even though
+  each individual job's semaphore looked correctly capped in isolation.
+  Because `fetch_one_world2()` (used by both the CLI and, via
+  `fetch_one_routed()`, the web app) is the single function every Entrez
+  call passes through, and this module is only ever loaded once per running
+  FastAPI process, one shared `entrez_rate_limiter` instance now genuinely
+  throttles every accession, every job, and every user together — not
+  per-job, not per-process-within-the-CLI's-own-multi-file-mode. Satisfies
+  PHASE0_BRIEF Task 1 requirement #7 directly.
+- **Known, explicitly documented limitation carried forward** (see
+  `docs/KNOWN_ISSUES.md`): this is a true global limiter only within a
+  single running process. It does not coordinate across separate OS
+  processes — including `ena_pipeline.py`'s own `ProcessPoolExecutor`
+  multi-file CLI mode, and any future multi-worker deployment of the web
+  app. The web app currently assumes exactly one `uvicorn` process; no
+  deployment configuration exists yet (Task 3), so this is a hard
+  requirement to carry into that work, not yet enforced by anything today.
+- Verified with a standalone throttle test (12 `.acquire()` calls at a
+  configured rate of 5/sec correctly took ~2.0 seconds wall-clock, not
+  instant) and confirmed live that `entrez_rate_limiter` correctly resolves
+  to 10/sec when a real NCBI API key is present in the local `config.json`.
+
+### Added — 2026-07-04 (Phase 0, Task 1, Stage 2 of 4)
+- `POST /jobs/submit`, `GET /jobs/`, `GET /jobs/{job_id}` — file upload,
+  job creation, and accession classification, reusing
+  `ena_pipeline.py`'s `read_input_file()` / `classify_accession()` directly
+  via a new thin bridge module, `nucleva/app/pipeline/classify.py`, rather
+  than duplicating that logic (PHASE0_BRIEF Task 1 requirement #1).
+- New `Job` and `JobAccession` SQLAlchemy models (`nucleva/app/models.py`):
+  a job belongs to one user and has many per-accession child rows, each
+  storing its own classification, any expected species from the uploaded
+  file, and (as of this stage) a `status` field that stays `"queued"` until
+  Stage 3 wires in real fetching.
+- Cross-user ownership enforced as a `404 Not Found` (not `403 Forbidden`)
+  on `GET /jobs/{job_id}` for a job belonging to a different user — a
+  `403` would confirm the job ID exists at all, even if inaccessible; `404`
+  reveals nothing about other users' job IDs. This same pattern is what
+  Stage 4's authenticated download endpoint will need.
+- **Safety fix, contained to the new bridge module**: `read_input_file()`
+  calls `sys.exit()` on unrecoverable parse errors — correct behavior for a
+  CLI, but calling it from inside a running web server would kill the
+  whole server process on a single bad upload, not just fail that one
+  request. `classify.py`'s `classify_file()` catches `SystemExit` and
+  converts it into an ordinary `ValueError` -> `400 Bad Request` response.
+  `ena_pipeline.py` itself is unchanged.
+- 17 tests passing (`nucleva/tests/test_jobs.py`): unsupported file
+  extension rejected, file with no extractable accessions rejected,
+  correct classification of a real mixed World 1/2/3 accession fixture
+  with species carried over from the file, list/get endpoints scoped to
+  the authenticated user only, cross-user access blocked with `404`.
+  Extracted the shared isolated-test-database `client` fixture out of
+  `test_auth.py` into a new `nucleva/tests/conftest.py` so it isn't
+  duplicated between test files.
+- Manual live-server verification: real signup → verify → login → file
+  upload → correctly classified accessions
+  (`sra_run`/`refseq`/`genbank_nucleotide`/`uniprot_protein`) returned,
+  each with the species carried over from the uploaded file.
+- Added `pandas`, `openpyxl`, `requests` to `nucleva/requirements.txt` —
+  transitively required because `classify.py` imports `ena_pipeline.py`
+  directly, and that module hard-imports these at the top level regardless
+  of which specific function is being called.
+
 ### Added — 2026-07-03 (Phase 0, Task 1, Stage 1 of 4)
 - `nucleva/` — new FastAPI web app foundation. Previously did not exist as
   running code anywhere in the project (only a Streamlit dashboard with
@@ -50,9 +247,10 @@ This project follows the spirit of [Semantic Versioning](https://semver.org/): `
 - Stage-ordering bug in Galaxy reference-genome resolution (resolver needs a connected Galaxy client that isn't established until a later stage)
 - Hardcoded NCBI API key present directly in `ena_pipeline.py` — needs to move to `config.json` and be rotated
 - `galaxy_connector.py` and `galaxy_bridge.py` coexist with overlapping responsibility
-- World 2 (NCBI Entrez) live network path not yet verified against real API calls
 - PDF reading verified only via syntax/logic checks, not against a real PDF file
 - No final product name chosen
+- **Resolved this session**: World 2 (NCBI Entrez) live network path — confirmed working via Stage 3's live verification above (K-006, now fully resolved for both World 2 and World 3)
+- **New**: the global Entrez rate limiter added in Stage 3 only enforces NCBI's rate limit correctly within a single running process — see K-015 in `docs/KNOWN_ISSUES.md` for the deployment constraint this creates
 
 ---
 

@@ -68,13 +68,13 @@ This document tracks every known bug, limitation, open question, and potential r
 
 ## K-006: World 2 (NCBI Entrez) and World 3 (UniProt) live network behavior not yet verified
 
-**Status**: Partially Resolved (World 3 verified live, World 2 pending).
+**Status**: Resolved 2026-07-04 (World 3 verified earlier in Phase 1; World 2 verified during Phase 0 Task 1 Stage 3).
 
-**Description**: The classification logic routing accessions to World 2 and World 3 has been verified correct. During the Session 12 multi-file run, World 3 (UniProt) queries were successfully run against real, live API calls, fetching metadata and FASTA sequences. However, World 2 (NCBI Entrez) query functions (`query_entrez_nucleotide()`) have not yet been confirmed working against live network calls.
+**Description**: The classification logic routing accessions to World 2 and World 3 has been verified correct. During the Session 12 multi-file run, World 3 (UniProt) queries were successfully run against real, live API calls, fetching metadata and FASTA sequences. World 2 (NCBI Entrez) query functions (`query_entrez_nucleotide()`) had not yet been confirmed working against live network calls at that time.
 
-**Impact**: World 3 is confirmed fully functional. It remains unconfirmed whether World 2 NCBI Entrez REST API calls behave exactly as coded (correct JSON fields, handling not-found cases, and correct FASTA retrieval) when run against the live NCBI server.
+**Resolution**: Confirmed during Task 1 Stage 3's manual live-server verification (see `CHANGELOG.md`, 2026-07-04). A job containing a genuine RefSeq accession (`NC_045512.2`, the SARS-CoV-2 reference genome) was submitted through the running web app, routed via `fetch_one_routed()` -> `fetch_one_world2()` -> `query_entrez_nucleotide()`, and correctly returned real metadata, sequence data, and — notably — correctly flagged a genuine species mismatch (the record's actual organism, *Severe acute respiratory syndrome coronavirus 2*, against the test file's declared "Homo sapiens"), confirming both the fetch path and the species-verification logic (D-002) work correctly against live NCBI Entrez data. A genuine UniProt accession (`P69905`) in the same test job also confirmed World 3 continues to work correctly through the new web app path, not just the original CLI.
 
-**Possible solution**: Run the pipeline against an input file containing genuine World 2 accessions (e.g., RefSeq `NC_000913` or GenBank `AY123456.1`) on a machine with live internet access, and confirm the output rows, FASTA file contents, and error pathways work correctly.
+**Impact**: Both World 2 and World 3 live fetch paths are now confirmed working end-to-end, through both the original CLI and the new Nucleva web app.
 
 ---
 
@@ -160,8 +160,36 @@ This document tracks every known bug, limitation, open question, and potential r
 
 **Possible solution**: Carry out the originally-recommended validation step — identify a small number of real researchers, run the tool on their behalf (per D-014, without sharing source code), and gather direct feedback before investing further in new feature work.
 
+## K-014: Two test-isolation bugs — background job tests were silently writing to the real database and real uploads directory
+
+**Status**: Fixed 2026-07-04 (Phase 0, Task 1, Stage 3), both in test setup only — no application code was affected.
+
+**Description**: Two separate but related bugs were found while carrying out Task 1 Stage 3's live verification, both stemming from the same root cause: code that runs outside FastAPI's request/response cycle can't be redirected by `app.dependency_overrides`, which only intercepts `Depends()`-injected values during normal request handling.
+1. `nucleva/app/pipeline/runner.py`'s `run_job()` — the function a `BackgroundTasks` job actually runs — opens its own database session directly via `SessionLocal()` (the correct, standard pattern for background work, since `Depends(get_db)` isn't available outside a request). The automated test suite overrides `get_db` to point at a fresh, isolated per-test SQLite database, but that override has no effect on `run_job()`'s direct `SessionLocal()` call. As a result, every test that submitted a job had its background task silently write job-status updates to the **real** `nucleva/nucleva.db` on disk, while the test's own follow-up `GET` request (correctly routed through the override) read from the isolated test database instead — making every job look permanently stuck on `"queued"` from the test's perspective.
+2. The identical bug existed for uploaded files: `POST /jobs/submit` writes the uploaded file to `config.UPLOADS_DIR` directly, also not injected via `Depends()`. Every automated test run since Task 1 Stage 2 was introduced had therefore been silently writing real files into the real `nucleva/uploads/` directory on disk, with no cleanup between runs.
+
+**Impact**: Investigated directly — no real data was actually corrupted or leaked as a result of bug #1: `run_job()`'s query for the job ID (which only ever existed in the isolated test database) against the real database simply found no matching row and no-opped, writing nothing. Confirmed by directly querying `nucleva/nucleva.db` after the affected test runs: all three relevant tables (`users`, `jobs`, `job_accessions`) were empty. Bug #2 did have a real, if low-stakes, effect: ~29 stray uploaded files had accumulated in the real `nucleva/uploads/` directory across this session's test runs before being noticed.
+
+**Fix**: In `nucleva/tests/conftest.py`'s shared `client` fixture, added `monkeypatch.setattr("nucleva.app.pipeline.runner.SessionLocal", TestingSessionLocal)` and `monkeypatch.setattr("nucleva.app.routers.jobs.UPLOADS_DIR", <a per-test temp directory>)`, so both paths now correctly resolve to the same isolated per-test state as everything else. The ~29 accumulated stray files were deleted as part of this fix. Verified by re-running the full suite twice and confirming the real `nucleva/uploads/` directory and `nucleva/nucleva.db` remained untouched (empty schema only) afterward.
+
+---
+
+## K-015: Global Entrez rate limiter is only global within a single running process
+
+**Status**: Open, by design — documented constraint, not yet enforced by any deployment configuration.
+
+**Description**: Task 1 Stage 3 added `entrez_rate_limiter` (a `SlidingWindowRateLimiter`, see `rate_limiter.py` and `DECISIONS.md` D-018) as a single shared object inside `ena_pipeline.py`, imported once by the Nucleva web app's `fetchers.py` bridge module. This correctly throttles every accession, every job, and every user's NCBI Entrez calls together, as long as the FastAPI app runs as exactly one OS process — but it is a plain in-memory Python object, so it provides **no coordination whatsoever across separate processes**. Two concrete cases where this matters:
+1. `ena_pipeline.py`'s own `run_many_files()` (CLI multi-file mode) uses `ProcessPoolExecutor` to run up to 10 files concurrently — each spawned process gets its own independent copy of `entrez_rate_limiter`, so the CLI's own multi-file mode can still collectively exceed NCBI's real rate limit today. This is a pre-existing gap (predates Stage 3), not introduced or fixed by this change.
+2. If the Nucleva web app is ever deployed with more than one worker process (e.g. `uvicorn --workers 2`, or multiple Gunicorn workers), each worker process would get its own independent rate limiter, silently reintroducing the exact cross-job over-limit risk Stage 3 was built to prevent.
+
+**Impact**: No impact today — no deployment configuration exists yet (Task 3 hasn't started), and the current dev/beta plan assumes a single process. But this is a real, hard constraint on how Task 3's deployment step must be configured, not an incidental detail.
+
+**Possible solution**: When Task 3's deployment work begins, the start command for the hosted app **must** run exactly one worker process (e.g. plain `uvicorn ... ` with no `--workers` flag, or `--workers 1` if using Gunicorn). If horizontal scaling beyond one process is ever needed, `entrez_rate_limiter` would need to move to shared external state (e.g. Redis-backed counters) instead of an in-memory object — not needed at current beta scale. Case 1 above (the CLI's own multi-process gap) is tracked separately and is not blocking for Task 1/Task 3.
+
+---
+
 ## Cross-References
-- [`../DECISIONS.md`](../DECISIONS.md) — decisions that produced several of these issues (D-008, D-011, D-013, D-014)
+- [`../DECISIONS.md`](../DECISIONS.md) — decisions that produced several of these issues (D-008, D-011, D-013, D-014, D-017, D-018)
 - [`../PROJECT_HISTORY.md`](../PROJECT_HISTORY.md) — full narrative context
 - [`../TODO.md`](../TODO.md) — prioritized action items addressing these issues
 - [`SECURITY.md`](SECURITY.md) — full detail on the security-related issues above (K-002, K-003, K-010)

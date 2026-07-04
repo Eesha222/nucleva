@@ -292,10 +292,48 @@ Each entry documents a major decision, the context it was made in, alternatives 
 
 ---
 
+## D-017: Job fetch execution via FastAPI `BackgroundTasks` + `ThreadPoolExecutor`, not a dedicated task queue
+
+**Decision**: Execute a submitted job's real database-fetch step (Task 1 Stage 3) using FastAPI's built-in `BackgroundTasks`, calling a plain synchronous function (`run_job()`) that internally uses a `ThreadPoolExecutor` — the exact same 15-worker concurrency pattern `ena_pipeline.py`'s own `fetch_all()` already uses for the CLI — rather than introducing a dedicated task-queue system like Celery or RQ.
+
+**Context**: `PHASE0_BRIEF.md` Task 1 requirement #2 explicitly named `BackgroundTasks` for MVP as "simplest, adequate for beta-scale concurrency," with `run_in_executor` as an alternative, and asked for the choice to be justified. The reused fetch logic (`requests` + `ThreadPoolExecutor`) is synchronous, blocking I/O, which cannot run directly inside an `async def` FastAPI route without blocking the event loop for every other request.
+
+**Alternatives considered**: A dedicated task queue (Celery with a Redis/RabbitMQ broker, or RQ) — the standard production pattern for background job processing. Rejected for this stage: it requires standing up and operating an entirely separate broker service and worker process, adds a real deployment dependency before Task 3's hosting platform is even chosen, and the project is explicitly at beta/MVP scale (a handful of simultaneous testers, per `PHASE0_BRIEF.md`'s beta acceptance criteria — "survives at least 2 simultaneous test submissions"), not production scale where a queue's durability/retry/multi-worker guarantees would earn their operational cost. `asyncio`-native async HTTP (e.g. `httpx` in async mode) was also considered and rejected for the same reason already established in D-001 and reaffirmed in `CLAUDE.md`: added complexity the non-CS-background project owner cannot debug themselves, without a clear corresponding benefit at this scale.
+
+**Pros**: Zero new infrastructure — no broker, no separate worker process to deploy, monitor, or keep alive; reuses `ena_pipeline.py`'s already-tested `ThreadPoolExecutor` fetch pattern verbatim instead of inventing new concurrency logic for the web app; the whole job-execution path lives in one Python process, which is straightforward to reason about and debug for a non-CS-background owner.
+
+**Cons**: `BackgroundTasks` has no built-in retry, persistence across server restarts, or multi-process work distribution — if the server process dies mid-job, that job is simply stuck (though it would show as `"running"` indefinitely, which is at least visibly wrong rather than silently wrong). Does not horizontally scale beyond one process without further work (see D-018's single-process constraint, which compounds with this same limitation).
+
+**Reason for choosing**: Directly matches the brief's own explicit MVP guidance, avoids taking on new infrastructure before Task 3 (deployment) even exists, and reuses proven, already-tested code rather than introducing a second concurrency model into the codebase.
+
+**Future implications**: If usage grows past beta scale — many simultaneous large jobs, need for job retry after a crash, or horizontal scaling across multiple server processes — this should be revisited in favor of a real task queue. Do not treat `BackgroundTasks` as a permanent architecture; it's an explicit, scale-appropriate choice for this stage, not an oversight.
+
+**Related decision — why DB writes are single-threaded despite concurrent fetching**: within `run_job()`, worker threads (the `ThreadPoolExecutor`) only perform the network fetch itself and return a plain result; every database write happens back on the one background-task thread that owns the SQLAlchemy session, processed one at a time via `as_completed()` as each future finishes. This is not a stylistic preference — SQLAlchemy `Session` objects are documented as unsafe for concurrent use from multiple threads, so this split (concurrent I/O, serial persistence) is a correctness requirement, not an optimization choice.
+
+---
+
+## D-018: Sliding-window rate limiter over a semaphore, with an explicit single-process assumption
+
+**Decision**: Enforce NCBI's Entrez rate limit using a custom sliding-window rate limiter (`SlidingWindowRateLimiter` in `rate_limiter.py`) that tracks actual call timestamps and blocks until sending one more call would stay within N calls per trailing 1-second window — replacing the prior `threading.Semaphore(MAX_WORKERS_ENTREZ)`, which only capped concurrency, not an actual rate.
+
+**Context**: `PHASE0_BRIEF.md` Task 1 requirement #7 required a rate limiter that concurrent jobs from multiple users "can't collectively exceed," built proactively rather than "as a retrofit after a block happens in production." A semaphore of size 3 (or 10) only approximates "N requests/sec" if every request happens to take roughly one second — it does not literally enforce a rate, and NCBI's own documented limit is phrased as a rate (requests per second), not a concurrency cap.
+
+**Alternatives considered**: Keeping the existing `threading.Semaphore` approach and just increasing its limit to 10 when an API key is present (rejected — fixes the hardcoded-3 bug alone but still doesn't literally enforce "N per second," only "N concurrently in flight," which under-throttles if individual requests happen to return faster than one second apiece). A token-bucket algorithm (allows short bursts up to a capacity, then throttles to a steady rate) was also considered — a common, well-established rate-limiting pattern — but rejected in favor of the sliding-window approach because it more literally and directly matches how NCBI's own documentation phrases the limit ("no more than N requests per second"), with no burst allowance to reason about or misconfigure.
+
+**Pros**: Directly and provably enforces "no more than N calls in any trailing 1-second window" — verified with a standalone test (12 calls at a configured 5/sec limit took ~2.0 seconds wall-clock, not instant). Simple, dependency-free implementation (a lock and a deque of timestamps, no external service). Because it lives inside `ena_pipeline.py`'s `fetch_one_world2()` — the single function both the CLI and, via `fetch_one_routed()`, the Nucleva web app call — one shared instance is automatically global across every accession, job, and user within one running process, with no additional wiring required in the web app.
+
+**Cons**: A plain in-memory Python object provides no coordination across separate OS processes — see `docs/KNOWN_ISSUES.md` K-015 for the two concrete cases this affects (the CLI's own `ProcessPoolExecutor` multi-file mode, and any future multi-worker web app deployment). This is an accepted, explicitly documented limitation, not an oversight.
+
+**Reason for choosing**: The web app currently runs, and is expected to continue running for the beta, as exactly one `uvicorn` process — no deployment configuration exists yet (Task 3 hasn't started), and nothing in the current architecture requires more than one process at beta scale (a handful of simultaneous testers). A single in-memory limiter is the simplest correct solution for that reality; building cross-process coordination (e.g. a Redis-backed limiter) now would be solving a scaling problem that doesn't exist yet, at the cost of a new infrastructure dependency before one is needed.
+
+**Future implications**: This creates a **hard, explicit constraint on Task 3's deployment step**: the hosted app's start command must run exactly one worker process (no `--workers N>1`), or this rate limiter silently stops being global and NCBI's real rate limit could be exceeded again exactly as before this fix. If horizontal scaling is ever needed, `entrez_rate_limiter` must move to shared external state (e.g. Redis) — do not assume the current in-memory implementation is safe to keep unmodified if a multi-worker or multi-instance deployment is ever introduced.
+
+---
+
 ## Cross-References
 - [`PROJECT_HISTORY.md`](PROJECT_HISTORY.md) — full narrative context for every decision above
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — how these decisions manifest in the current system design
-- [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) — open issues stemming from some of these decisions (notably D-008, D-011, D-013)
+- [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) — open issues stemming from some of these decisions (notably D-008, D-011, D-013, D-018)
 - [`TODO.md`](TODO.md) — future work items referenced above
 - [`TERMS_OF_SERVICE.md`](TERMS_OF_SERVICE.md) — terms document embodying D-016
 - [`COMPLIANCE_REVIEW.md`](COMPLIANCE_REVIEW.md) — terms of use analysis of underlying data sources

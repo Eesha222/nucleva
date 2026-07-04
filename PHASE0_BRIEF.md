@@ -151,7 +151,7 @@ before patching — don't guess-and-check.
 
 ## TASK 1 (P0, blocking): Wire real database fetching into the web app
 
-> **Status (2026-07-03): IN PROGRESS — Stage 1 of 4 complete.**
+> **Status (2026-07-04): IN PROGRESS — Stage 3 of 4 complete. Stage 4 is the last remaining piece of Task 1.**
 >
 > This task assumed an existing FastAPI web app with auth and job tracking
 > already built ("Day 1-3 complete" per the old README table). That app did
@@ -161,16 +161,47 @@ before patching — don't guess-and-check.
 > corrected `README.md` "Current Status" table for detail.
 >
 > Being built in 4 stages, confirmed with the user, one check-in per stage:
-> - **Stage 1 — DONE:** FastAPI foundation, SQLite database, signup/verify/
->   login/JWT auth (`nucleva/`). 10 passing tests + manual live-server
->   verification. See `CHANGELOG.md`.
-> - **Stage 2 — next:** file upload + job model + accession classification
->   (reusing `ena_pipeline.py`'s `read_input_file`/`classify_accession`).
->   Still no live external database calls at this stage.
-> - **Stage 3:** wire in real ENA → NCBI SRA → DDBJ / Entrez / UniProt
->   fetching (requirements 1, 2, 6, 7 below), reusing the CLI's fetch logic.
-> - **Stage 4:** output generation, download endpoint, trial-limit
->   enforcement, and the acceptance-criteria tests below (requirements 3-5).
+> - **Stage 1 — DONE (2026-07-03):** FastAPI foundation, SQLite database,
+>   signup/verify/login/JWT auth (`nucleva/`). 10 passing tests + manual
+>   live-server verification. See `CHANGELOG.md`.
+> - **Stage 2 — DONE (2026-07-04):** file upload + job model + accession
+>   classification (`POST /jobs/submit`, `GET /jobs/`, `GET /jobs/{id}`),
+>   reusing `ena_pipeline.py`'s `read_input_file()`/`classify_accession()`
+>   directly via a new `nucleva/app/pipeline/classify.py` bridge module. No
+>   live external database calls happened at this stage — every accession
+>   was created with status `"queued"`. 17 passing tests + manual
+>   live-server verification. See `CHANGELOG.md`.
+> - **Stage 3 — DONE (2026-07-04):** wired in real ENA → NCBI SRA → DDBJ /
+>   Entrez / UniProt fetching (requirements 1, 2, 6, 7 below), reusing the
+>   CLI's `fetch_one_routed()` dispatcher via a new
+>   `nucleva/app/pipeline/fetchers.py` bridge module, executed through a new
+>   `nucleva/app/pipeline/runner.py` via FastAPI `BackgroundTasks`. Also
+>   added a genuinely global NCBI Entrez rate limiter (requirement 7),
+>   replacing the CLI's old per-process semaphore and fixing a pre-existing
+>   bug where the CLI never used its full 10/sec allowance even with an API
+>   key configured. Job status lifecycle (`queued -> running -> completed |
+>   failed | partial`) and per-accession status (`found`/`not_found`/
+>   `error`) are both implemented, ahead of the acceptance-test-level
+>   verification of that lifecycle which is Stage 4's job (see requirement 3
+>   below). 35 passing tests + a live end-to-end run against real ENA/NCBI
+>   Entrez/UniProt APIs, correctly producing a `partial` job status and
+>   correctly catching a genuine species mismatch on real data. Two
+>   test-isolation bugs were found and fixed along the way (real database
+>   and real uploads directory were being silently written to by the
+>   automated test suite) — see `CHANGELOG.md` and `docs/KNOWN_ISSUES.md`
+>   K-014 for full detail. Full technical writeup: `CHANGELOG.md`;
+>   architecture reasoning: `DECISIONS.md` D-017 (job execution model) and
+>   D-018 (rate limiter design); open deployment constraint this creates:
+>   `docs/KNOWN_ISSUES.md` K-015.
+> - **Stage 4 — not yet started, last remaining piece of Task 1:** output
+>   generation (multi-sheet Excel + corrected FASTA file per Task 0),
+>   authenticated `GET /jobs/{job_id}/download/{filetype}` endpoint with
+>   ownership verification, trial-limit enforcement confirmed against the
+>   actual fetch step (requirement 4), and the full set of acceptance-
+>   criteria tests below (requirements 3-5) — including the 5-trial-limit
+>   rejection test, the cross-user download-block test, and the 50+
+>   accession non-blocking concurrency test. Once Stage 4 is complete, Task
+>   1 as a whole is done.
 
 ### Goal
 
