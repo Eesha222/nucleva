@@ -88,12 +88,15 @@ from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, as_compl
 from threading import Lock
 from datetime import datetime
 
+from rate_limiter import SlidingWindowRateLimiter
+
 # ─────────────────────────────────────────────────────────────────────────────
 # CONFIGURATION — edit these if needed
 # ─────────────────────────────────────────────────────────────────────────────
 
 MAX_WORKERS          = 15   # parallel workers for ENA/NCBI SRA/DDBJ
-MAX_WORKERS_ENTREZ   = 3    # NCBI Entrez rate limit: 3/sec without key, 10/sec with key
+ENTREZ_RATE_NO_KEY   = 3    # NCBI Entrez requests/sec allowed without an API key
+ENTREZ_RATE_WITH_KEY = 10   # NCBI Entrez requests/sec allowed with an API key
 MAX_RETRIES          = 3    # retries per sample if a request fails
 RETRY_DELAY          = 2    # seconds to wait between retries
 REQUEST_TIMEOUT      = 30   # seconds before a request times out
@@ -767,9 +770,16 @@ def query_entrez_nucleotide(accession: str, session: requests.Session) -> dict |
         return None
 
 
-# Semaphore to limit concurrent Entrez requests (respects NCBI rate limits)
-import threading
-_entrez_semaphore = threading.Semaphore(MAX_WORKERS_ENTREZ)
+# Global rate limiter for outbound NCBI Entrez requests — enforces NCBI's
+# documented rate limit (not just a concurrency cap) across every accession,
+# job, and thread that calls query_entrez_nucleotide(), including every
+# concurrent job from every user when this module is imported by the
+# Nucleva web app (see PHASE0_BRIEF Task 1, requirement 7). See
+# rate_limiter.py for why this is only a true global limiter within one
+# running process.
+entrez_rate_limiter = SlidingWindowRateLimiter(
+    ENTREZ_RATE_WITH_KEY if NCBI_API_KEY else ENTREZ_RATE_NO_KEY
+)
 
 
 def fetch_one_world2(accession: str, expected_species: dict) -> dict:
@@ -783,8 +793,8 @@ def fetch_one_world2(accession: str, expected_species: dict) -> dict:
 
     record = None
     for attempt in range(MAX_RETRIES):
-        with _entrez_semaphore:
-            record = query_entrez_nucleotide(accession, session)
+        entrez_rate_limiter.acquire()
+        record = query_entrez_nucleotide(accession, session)
         if record:
             break
         if attempt < MAX_RETRIES - 1:
