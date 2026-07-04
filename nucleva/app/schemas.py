@@ -42,3 +42,35 @@ class UserOut(BaseModel):
     trial_run_limit: int
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class JobAccessionOut(BaseModel):
+    accession: str
+    classification: str
+    expected_species: str | None
+    status: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class JobOut(BaseModel):
+    id: int
+    filename: str
+    status: str
+    total_accessions: int
+    created_at: datetime
+    updated_at: datetime
+    accessions: list[JobAccessionOut]
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class JobListItemOut(BaseModel):
+    id: int
+    filename: str
+    status: str
+    total_accessions: int
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)

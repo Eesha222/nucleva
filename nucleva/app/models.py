@@ -4,7 +4,8 @@
 import secrets
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, String
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy.orm import relationship
 
 from .database import Base
 
@@ -28,8 +29,48 @@ class User(Base):
     # it can't be bypassed by resubmitting a job that never ran.
     trial_runs_used = Column(Integer, default=0, nullable=False)
 
-    # `jobs` relationship is added in Stage 2 once the Job model exists.
+    jobs = relationship("Job", back_populates="user", cascade="all, delete-orphan")
 
 
 def generate_verification_token() -> str:
     return secrets.token_urlsafe(32)
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    filename = Column(String, nullable=False)  # original name as uploaded
+    stored_path = Column(String, nullable=False)  # location under nucleva/uploads/
+    # Lifecycle per PHASE0_BRIEF Task 1 requirement #3: queued -> running ->
+    # completed | failed | partial. Stage 2 only ever creates "queued" jobs —
+    # Stage 3 is what drives the rest of this lifecycle.
+    status = Column(String, default="queued", nullable=False)
+    total_accessions = Column(Integer, default=0, nullable=False)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+    user = relationship("User", back_populates="jobs")
+    accessions = relationship(
+        "JobAccession",
+        back_populates="job",
+        cascade="all, delete-orphan",
+        order_by="JobAccession.id",
+    )
+
+
+class JobAccession(Base):
+    __tablename__ = "job_accessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
+    accession = Column(String, nullable=False)
+    classification = Column(String, nullable=False)  # classify_accession() result
+    expected_species = Column(String, nullable=True)  # from the uploaded file, if present
+    # Per-accession status (Task 1 requirement #3: found / not_found / error),
+    # kept separate from Job.status so a job with a few failures isn't marked
+    # fully failed. Stays "queued" until Stage 3 actually fetches it.
+    status = Column(String, default="queued", nullable=False)
+
+    job = relationship("Job", back_populates="accessions")

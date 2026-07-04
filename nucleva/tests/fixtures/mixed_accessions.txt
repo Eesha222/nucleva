@@ -1,0 +1,7 @@
+Study accessions:
+ERR1234567
+NC_045512.2
+AB123456.1
+P12345
+
+Organism: Sus scrofa
