@@ -160,17 +160,18 @@ This document tracks every known bug, limitation, open question, and potential r
 
 **Possible solution**: Carry out the originally-recommended validation step — identify a small number of real researchers, run the tool on their behalf (per D-014, without sharing source code), and gather direct feedback before investing further in new feature work.
 
-## K-014: Two test-isolation bugs — background job tests were silently writing to the real database and real uploads directory
+## K-014: Three test-isolation bugs — background job tests were silently writing to the real database, uploads directory, and outputs directory
 
-**Status**: Fixed 2026-07-04 (Phase 0, Task 1, Stage 3), both in test setup only — no application code was affected.
+**Status**: Fixed — bugs 1-2 on 2026-07-04 (Phase 0, Task 1, Stage 3); bug 3 on 2026-07-04 (Task 1, Stage 4). All three in test setup only — no application code was affected in any case.
 
-**Description**: Two separate but related bugs were found while carrying out Task 1 Stage 3's live verification, both stemming from the same root cause: code that runs outside FastAPI's request/response cycle can't be redirected by `app.dependency_overrides`, which only intercepts `Depends()`-injected values during normal request handling.
+**Description**: Three separate instances of the same root cause, found on two different days as each new Stage introduced another module with the same structural gap: code that runs outside FastAPI's request/response cycle can't be redirected by `app.dependency_overrides`, which only intercepts `Depends()`-injected values during normal request handling.
 1. `nucleva/app/pipeline/runner.py`'s `run_job()` — the function a `BackgroundTasks` job actually runs — opens its own database session directly via `SessionLocal()` (the correct, standard pattern for background work, since `Depends(get_db)` isn't available outside a request). The automated test suite overrides `get_db` to point at a fresh, isolated per-test SQLite database, but that override has no effect on `run_job()`'s direct `SessionLocal()` call. As a result, every test that submitted a job had its background task silently write job-status updates to the **real** `nucleva/nucleva.db` on disk, while the test's own follow-up `GET` request (correctly routed through the override) read from the isolated test database instead — making every job look permanently stuck on `"queued"` from the test's perspective.
 2. The identical bug existed for uploaded files: `POST /jobs/submit` writes the uploaded file to `config.UPLOADS_DIR` directly, also not injected via `Depends()`. Every automated test run since Task 1 Stage 2 was introduced had therefore been silently writing real files into the real `nucleva/uploads/` directory on disk, with no cleanup between runs.
+3. **Found again in Stage 4**, same shape: `nucleva/app/pipeline/outputs.py`'s `generate_outputs()` writes generated Excel/FASTA files via `config.OUTPUTS_DIR` directly, also not dependency-injected. The very first test run after this module was written (before its corresponding `conftest.py` override existed yet) hit an unrelated bug in a test fake-fetch function (missing a `species_match` field `save_results()` requires), which crashed mid-write — but not before `generate_outputs()` had already run `job_dir.mkdir(parents=True, exist_ok=True)` against the real `nucleva/outputs/`, leaving two empty leftover directories (`outputs/1/1/`, `outputs/2/2/`) as debris. This was **not a fresh, undetected instance of the bug persisting** — the isolation fix (see below) was added in the very next edit, immediately after diagnosing the fake-fetch bug, before any further test runs. The two leftover directories were simply never cleaned up until a subsequent manual pollution check found them and traced their timestamps back to that one specific pre-fix run.
 
-**Impact**: Investigated directly — no real data was actually corrupted or leaked as a result of bug #1: `run_job()`'s query for the job ID (which only ever existed in the isolated test database) against the real database simply found no matching row and no-opped, writing nothing. Confirmed by directly querying `nucleva/nucleva.db` after the affected test runs: all three relevant tables (`users`, `jobs`, `job_accessions`) were empty. Bug #2 did have a real, if low-stakes, effect: ~29 stray uploaded files had accumulated in the real `nucleva/uploads/` directory across this session's test runs before being noticed.
+**Impact**: Investigated directly each time — no real data was ever corrupted or leaked. Bug #1: `run_job()`'s query for the job ID (which only ever existed in the isolated test database) against the real database simply found no matching row and no-opped, writing nothing — confirmed by directly querying `nucleva/nucleva.db` and finding all three tables empty. Bug #2 did have a real, if low-stakes, effect: ~29 stray uploaded files had accumulated in the real `nucleva/uploads/` directory before being noticed and deleted. Bug #3 left two empty directories (no actual output files were ever written to the real location) — deleted once found; a fresh full-suite re-run afterward confirmed `nucleva/outputs/` stayed completely empty.
 
-**Fix**: In `nucleva/tests/conftest.py`'s shared `client` fixture, added `monkeypatch.setattr("nucleva.app.pipeline.runner.SessionLocal", TestingSessionLocal)` and `monkeypatch.setattr("nucleva.app.routers.jobs.UPLOADS_DIR", <a per-test temp directory>)`, so both paths now correctly resolve to the same isolated per-test state as everything else. The ~29 accumulated stray files were deleted as part of this fix. Verified by re-running the full suite twice and confirming the real `nucleva/uploads/` directory and `nucleva/nucleva.db` remained untouched (empty schema only) afterward.
+**Fix**: In `nucleva/tests/conftest.py`'s shared `client` fixture, added `monkeypatch.setattr("nucleva.app.pipeline.runner.SessionLocal", TestingSessionLocal)`, `monkeypatch.setattr("nucleva.app.routers.jobs.UPLOADS_DIR", <a per-test temp directory>)`, and `monkeypatch.setattr("nucleva.app.pipeline.outputs.OUTPUTS_DIR", <a per-test temp directory>)` — all three now correctly resolve to the same isolated per-test state as everything else. Verified each time by re-running the full suite and confirming the real `nucleva/nucleva.db`, `nucleva/uploads/`, and `nucleva/outputs/` all remained untouched afterward. Given this pattern has now recurred three times across three stages, it's worth treating as a standing checklist item for any *future* new module that writes to disk or opens its own DB session outside request handling: it needs a matching `conftest.py` override the moment it's introduced, not after the fact.
 
 ---
 
@@ -188,8 +189,27 @@ This document tracks every known bug, limitation, open question, and potential r
 
 ---
 
+## K-016: Multi-file submission (mirroring the CLI's up-to-10-files-at-once capability) is not implemented — explicitly deferred, not forgotten
+
+**Status**: Confirmed deferred 2026-07-04, by explicit product decision — not a bug, not an oversight.
+
+**Description**: `ena_pipeline.py`'s CLI supports submitting up to 10 files at once (`--input file1.xlsx file2.docx ...`, via `run_many_files()`/`ProcessPoolExecutor`). The Nucleva web app's `POST /jobs/submit` (Stage 2 onward) only ever accepted a single `UploadFile`. This gap was noticed and explicitly discussed during Task 1 Stage 4 planning; nothing in `PHASE0_BRIEF.md`'s Task 1 requirements or acceptance criteria ever called for multi-file submission (all of them refer to "a file," singular, including the 50+ accession concurrency test — that's 50+ accessions *in one file*, not 50 files) — so building it now would have been a scope addition, not something already asked for.
+
+**Decision**: Leave it out of Task 1 entirely (including Stage 4) and log it here as a deliberate deferral for a future task/stage, so it isn't silently forgotten or silently bundled in without being asked for.
+
+**Design notes for whenever it is built** (confirmed with the project owner, not yet implemented):
+- Each uploaded file becomes its own `Job` row, independently classified — exactly like today's single-file path, just N times.
+- Trial-limit counting must be **per file, not per submission request** — uploading 10 files in one request should consume 10 trial runs, not 1, since each file gets its own real fetch cost against NCBI/ENA/UniProt. This falls out of Stage 4's design for free: trial consumption is already reserved per-`Job` (see `DECISIONS.md` D-019), and one file -> one `Job` means "per file" and "per job" are the same thing. No new trial-limit logic would be needed.
+- The user should see a clear warning before submitting a multi-file batch (e.g. "this will use 10 of your remaining trial runs"). This is a frontend concern — explicitly out of scope for Task 1 regardless — but the API side is already covered: `/auth/me` exposes `trial_runs_used`/`trial_run_limit`, which any future frontend can check before letting a user confirm a multi-file upload.
+
+**Impact**: None today — no user-facing capability is missing relative to what Task 1 promised. Purely a scope-tracking note so this doesn't get silently reintroduced or silently forgotten.
+
+**Possible solution**: Build as a new task/stage when there's an actual need for it (e.g. beta tester feedback specifically asks for it) — change `POST /jobs/submit`'s `file: UploadFile` parameter to `files: list[UploadFile]`, loop the existing single-file logic once per file.
+
+---
+
 ## Cross-References
-- [`../DECISIONS.md`](../DECISIONS.md) — decisions that produced several of these issues (D-008, D-011, D-013, D-014, D-017, D-018)
+- [`../DECISIONS.md`](../DECISIONS.md) — decisions that produced several of these issues (D-008, D-011, D-013, D-014, D-017, D-018, D-019)
 - [`../PROJECT_HISTORY.md`](../PROJECT_HISTORY.md) — full narrative context
 - [`../TODO.md`](../TODO.md) — prioritized action items addressing these issues
 - [`SECURITY.md`](SECURITY.md) — full detail on the security-related issues above (K-002, K-003, K-010)

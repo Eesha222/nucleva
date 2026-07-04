@@ -330,10 +330,46 @@ Each entry documents a major decision, the context it was made in, alternatives 
 
 ---
 
+## D-019: Trial-run accounting via atomic reserve-then-refund, not a simple gate
+
+**Decision**: A trial run is reserved atomically (one conditional `UPDATE users SET trial_runs_used = trial_runs_used + 1 WHERE id = :id AND trial_runs_used < trial_run_limit`) immediately before a job's fetch step starts. If the fetch step then crashes due to an internal error, the reservation is refunded (a symmetric conditional decrement). If the fetch step genuinely completes — `completed`, `partial`, or `failed`-because-nothing-was-found — the reservation stays consumed, even though the outcome is disappointing for the user. If fetching succeeds but a *later* step (output generation) crashes, the reservation also stays consumed.
+
+**Context**: Two requirements in tension: PHASE0_BRIEF Task 1 requirement #4 (the limit must be enforced against the real fetch step and can't be bypassed via retries), and an explicit product requirement raised during Stage 4 planning — a crash caused by the project's own bug should not cost the user one of their limited trial runs. A naive design satisfies one at the expense of the other: checking-and-incrementing only *after* a job finishes can't prevent two near-simultaneous submissions from both slipping through while the count is still low (violates requirement #4); checking-and-incrementing only *before* fetching starts, as a permanent gate, cannot later distinguish "genuinely completed" from "crashed" (violates the fairness requirement), because by the time that distinction is known, a simple gate has no mechanism to undo itself.
+
+**Alternatives considered**: Increment only on successful completion, checked via a plain read beforehand (rejected — the read-then-write gap allows two concurrent submissions to both pass the check before either increments, exceeding the limit). Increment before fetching and never refund, accepting that crashes cost the user a trial run (rejected — explicitly ruled out during Stage 4 planning as unfair to the user for a bug on the project's own side). A separate "reserved but not yet confirmed" status column instead of directly mutating `trial_runs_used` twice (considered — functionally equivalent but adds a third state to track for no added correctness benefit over a straightforward increment/decrement pair).
+
+**Pros**: Satisfies both requirements simultaneously. The atomicity (a single conditional `UPDATE`, not a Python-side read-then-write) is enforced by the database itself, so it's correct even under concurrent job submissions from the same user, without needing an explicit application-level lock. The refund-on-crash-only-during-fetch rule is a single, simple line to reason about: "was real external API cost already incurred by the time this failed?"
+
+**Cons**: Two separate SQL statements per job in the worst case (reserve, then possibly refund) instead of one; a job that fails during output generation after a successful fetch still "costs" the user a trial run despite them never receiving usable output — an edge case explicitly discussed and accepted (see Context) rather than silently decided.
+
+**Reason for choosing**: The only design that correctly satisfies "can't be bypassed by concurrent submissions" and "a bug on our side shouldn't cost the user a trial run" at the same time, using only primitives already available (SQLite's own transactional guarantees), with no new infrastructure.
+
+**Future implications**: Any future step added to the job pipeline between "fetch succeeds" and "user can download results" inherits the same non-refundable treatment as output generation does today — real external cost was already spent by that point. If a future change moves real external API calls to happen *after* some other step currently considered "free," this reservation point must move with it.
+
+---
+
+## D-020: Per-user `trial_run_limit`, snapshotted at signup, instead of a single global constant
+
+**Decision**: `User.trial_run_limit` is a column on each user's own row, set once at signup time from `config.TRIAL_RUN_LIMIT` (the default for *new* signups), rather than every trial-limit check reading a single global constant live.
+
+**Context**: An explicit, planned product decision: the project owner intends to lower the trial limit for the general public once beta feedback comes in (e.g. from 5 to 3), but wants their first 5-10 invited beta testers permanently grandfathered at the original higher limit (5), even after the default changes for everyone who signs up afterward.
+
+**Alternatives considered**: A single global config constant read live on every check (rejected — this is exactly what can't support grandfathering: lowering it would retroactively affect every existing account, including already-invited beta testers). A separate allowlist/override table mapping specific user IDs to a custom limit (considered — more flexible, e.g. supports changing an individual user's limit after the fact without a new signup, but adds a second mechanism and a lookup join for a need that isn't there yet; per-row snapshotting alone fully satisfies the stated requirement with no extra moving parts).
+
+**Pros**: Grandfathering falls out automatically from normal signup — no manual per-user admin action needed for testers who sign up while the config default is still the higher number. Simple to reason about: one column, one default, applied once.
+
+**Cons**: Doesn't support retroactively changing an already-created user's limit without a direct database edit (no admin endpoint exists for this) — an accepted gap, not built since nothing has asked for it yet. Requires the project owner to remember to actually lower `config.json`'s `trial_run_limit` value *after* the last invited beta tester has signed up, before opening signups more broadly — the code has no notion of "who counts as a beta tester," so this one step is an operational responsibility, not something automatable from what's been asked for.
+
+**Reason for choosing**: Directly and minimally satisfies the stated grandfathering requirement using a pattern already established elsewhere in this codebase (config-driven defaults, e.g. `ACCESS_TOKEN_EXPIRE_MINUTES`), without introducing a new admin/override subsystem for a need that hasn't materialized yet.
+
+**Future implications**: If individual per-user overrides are ever needed (e.g. "give this one tester 10 runs as a thank-you," independent of when they signed up), that's a distinct, larger feature (an admin override mechanism) — not automatically covered by this decision, and would need its own design.
+
+---
+
 ## Cross-References
 - [`PROJECT_HISTORY.md`](PROJECT_HISTORY.md) — full narrative context for every decision above
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — how these decisions manifest in the current system design
-- [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) — open issues stemming from some of these decisions (notably D-008, D-011, D-013, D-018)
+- [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) — open issues stemming from some of these decisions (notably D-008, D-011, D-013, D-018, D-020)
 - [`TODO.md`](TODO.md) — future work items referenced above
 - [`TERMS_OF_SERVICE.md`](TERMS_OF_SERVICE.md) — terms document embodying D-016
 - [`COMPLIANCE_REVIEW.md`](COMPLIANCE_REVIEW.md) — terms of use analysis of underlying data sources

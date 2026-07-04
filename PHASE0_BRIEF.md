@@ -151,7 +151,7 @@ before patching — don't guess-and-check.
 
 ## TASK 1 (P0, blocking): Wire real database fetching into the web app
 
-> **Status (2026-07-04): IN PROGRESS — Stage 3 of 4 complete. Stage 4 is the last remaining piece of Task 1.**
+> **Status (2026-07-04): DONE — all 4 stages complete, including live end-to-end verification. Task 1 as a whole is done.**
 >
 > This task assumed an existing FastAPI web app with auth and job tracking
 > already built ("Day 1-3 complete" per the old README table). That app did
@@ -193,15 +193,36 @@ before patching — don't guess-and-check.
 >   architecture reasoning: `DECISIONS.md` D-017 (job execution model) and
 >   D-018 (rate limiter design); open deployment constraint this creates:
 >   `docs/KNOWN_ISSUES.md` K-015.
-> - **Stage 4 — not yet started, last remaining piece of Task 1:** output
->   generation (multi-sheet Excel + corrected FASTA file per Task 0),
->   authenticated `GET /jobs/{job_id}/download/{filetype}` endpoint with
->   ownership verification, trial-limit enforcement confirmed against the
->   actual fetch step (requirement 4), and the full set of acceptance-
->   criteria tests below (requirements 3-5) — including the 5-trial-limit
->   rejection test, the cross-user download-block test, and the 50+
->   accession non-blocking concurrency test. Once Stage 4 is complete, Task
->   1 as a whole is done.
+> - **Stage 4 — DONE (2026-07-04), last piece of Task 1. Task 1 as a whole
+>   is now complete.** Built: output generation (multi-sheet Excel +
+>   corrected FASTA file per Task 0, reusing `save_results()` unchanged),
+>   authenticated `GET /jobs/{job_id}/download/{filetype}` with ownership
+>   verification, and trial-limit enforcement (requirement 4) via an atomic
+>   reserve-then-refund design — a trial run is reserved before fetching
+>   starts (so it can't be bypassed by two near-simultaneous submissions),
+>   refunded if the fetch step crashes due to an internal error, but kept if
+>   fetching genuinely completes (even with nothing found) or if output
+>   generation fails *after* fetching succeeded, since real external API
+>   cost was already incurred by that point. Also added a per-user
+>   `trial_run_limit` column (snapshotted at signup from the config
+>   default) so early beta testers can be permanently grandfathered at a
+>   higher limit even after the default is later lowered for new signups.
+>   47 automated tests passing (all of Task 1's), including the
+>   acceptance-criteria-level tests from requirements 3-5 below. **Live
+>   end-to-end verification completed and passed** (same bar Stages 1-3
+>   each cleared): a real mixed-world file submitted through a running
+>   `uvicorn` server correctly came back `partial`; the real downloaded
+>   Excel file was opened and its 6 sheets checked, including a correctly
+>   -flagged species mismatch on real data; the real downloaded FASTA file
+>   was checked against every one of Task 0's acceptance criteria; a second
+>   real user was confirmed blocked (`404`) from downloading the first
+>   user's output; and the full 5-run trial limit was exercised against 5
+>   genuinely completed jobs followed by a real 6th rejection (`403`), with
+>   `trial_runs_used` never moving past 5. See `CHANGELOG.md` and
+>   `DECISIONS.md` D-019/D-020 for full detail; `docs/KNOWN_ISSUES.md`
+>   K-014 for a third instance of the test-isolation bug pattern (outputs
+>   directory) found and fixed the same way as Stage 3's two; K-016 for the
+>   confirmed-deferred multi-file-submission decision.
 
 ### Goal
 
@@ -260,7 +281,13 @@ real, verified results — not placeholder/mock data.
   verify another user's request stays responsive while a large job runs.
 
 **Explicitly out of scope for Task 1:** frontend UI (Day 6 per the README) —
-a working API is the goal, not a polished interface.
+a working API is the goal, not a polished interface. Also explicitly
+deferred, confirmed 2026-07-04 during Stage 4 planning: multi-file
+submission mirroring the CLI's up-to-10-files-at-once capability —
+`POST /jobs/submit` accepts one file per request. Nothing in this brief's
+requirements or acceptance criteria ever called for it, so it's logged as a
+deliberate future decision rather than built now — see `docs/KNOWN_ISSUES.md`
+K-016 for the full reasoning and the design notes for whenever it is built.
 
 ---
 

@@ -8,6 +8,119 @@ This project follows the spirit of [Semantic Versioning](https://semver.org/): `
 
 ## [Unreleased]
 
+### Added — 2026-07-04 (Phase 0, Task 1, Stage 4 of 4 — outputs, downloads, trial limit)
+> **Status: DONE — code, 47 automated tests, and live end-to-end verification
+> against real APIs all complete. Task 1 as a whole is now done.** See the
+> "Verified" entry at the end of this section for the live-run detail.
+
+- **Output generation** (`nucleva/app/pipeline/outputs.py`): `generate_outputs(job)`
+  reuses `ena_pipeline.py`'s `save_results()` completely unchanged — builds
+  the same DataFrame shape the CLI's own `fetch_all()` produces from
+  everything already stored in each `JobAccession.result_data` since Stage
+  3, and lets `save_results()` write the multi-sheet Excel file and (via
+  Task 0's corrected `write_fasta_file()`) the companion FASTA file for any
+  World 2/3 sequence records. No new Excel/FASTA-writing logic was added.
+  Files are written once, immediately after a job's fetch step finishes, to
+  `nucleva/outputs/<user_id>/<job_id>/results.xlsx` — not regenerated on
+  every download request. `Job.excel_path`/`Job.fasta_path` (new nullable
+  columns) record where they ended up; `fasta_path` stays `None` for jobs
+  with no World 2/3 hits, which is expected, not an error.
+- **`GET /jobs/{job_id}/download/{filetype}`** (`filetype` is `excel` or
+  `fasta`): authenticated, ownership-checked with the same 404-not-403
+  pattern as `GET /jobs/{job_id}` (a job ID's existence is never revealed
+  to a user who doesn't own it — PHASE0_BRIEF Task 1 acceptance criterion).
+  Returns a specific, plain-language 404 reason when a file isn't
+  available: job not finished yet, vs. this job genuinely has no FASTA
+  output, vs. no output at all (e.g. a trial-limit-rejected job).
+- **Trial-limit enforcement** (PHASE0_BRIEF requirement #4), via an atomic
+  reserve-then-refund design (`DECISIONS.md` D-019) — not a simple
+  before/after gate:
+  - `pipeline/runner.py`'s `_reserve_trial_run()` atomically increments
+    `trial_runs_used` in one conditional `UPDATE ... WHERE trial_runs_used
+    < trial_run_limit`, executed at the top of `run_job()` **before any
+    external API call**. If it affects zero rows, the job is immediately
+    marked `"failed"` with `status_detail = "Trial limit reached..."` and
+    zero fetch calls happen. The atomicity (enforced by the database, not
+    a Python read-then-write) is what makes this correct even if the same
+    user submits two jobs at nearly the same moment.
+  - If the fetch step then crashes due to a genuine internal error (not a
+    trial-limit rejection, not a real fetch outcome), `_refund_trial_run()`
+    gives the reservation back — a bug on this project's side should not
+    cost the user one of their limited trial runs.
+  - If the fetch step genuinely completes — `completed`, `partial`, or
+    even `failed`-because-nothing-was-found — the reservation is **kept**:
+    real external API cost was incurred regardless of outcome. Also kept
+    (not refunded) if output generation crashes *after* a successful
+    fetch, since the expensive/limited part (real API calls) already
+    happened by that point.
+  - `POST /jobs/submit` also does a cheap early read-only check (403 if
+    already at the limit) purely as a UX nicety — avoids uploading and
+    classifying a file for a job that would immediately fail — but this is
+    explicitly **not** the authoritative enforcement; `run_job()`'s atomic
+    reservation is.
+- **Per-user `trial_run_limit`** (`DECISIONS.md` D-020): moved from a
+  single global `TRIAL_RUN_LIMIT` config constant (still the *default for
+  new signups*) to a column on each `User` row, snapshotted once at signup
+  time. This is what makes grandfathering possible: the project owner's
+  first 5-10 invited beta testers, signing up while the config default is
+  still `5`, permanently keep `5` even after that default is later lowered
+  (e.g. to `3`) for everyone who signs up afterward — no manual per-user
+  action needed, though the owner does need to remember to actually change
+  `config.json` after the last invited tester signs up, before opening
+  signups more broadly.
+- **Deferred, not built**: multi-file submission (mirroring the CLI's
+  up-to-10-files-at-once capability) — confirmed as an explicit scope
+  decision during Stage 4 planning, not an oversight. See
+  `docs/KNOWN_ISSUES.md` K-016 for the full reasoning and the design notes
+  for if/when it's built later (trial-limit counting would be per file,
+  falling out of the per-`Job` reservation design above for free).
+- **A third instance of Stage 3's test-isolation bug pattern, found and
+  fixed the same session** (`docs/KNOWN_ISSUES.md` K-014, updated):
+  `pipeline/outputs.py`'s `generate_outputs()` writes to
+  `config.OUTPUTS_DIR` directly, the same structural gap as Stage 3's
+  `SessionLocal`/`UPLOADS_DIR` bugs. The very first test run after this
+  module was written (before its `conftest.py` override existed) hit an
+  unrelated bug in a test fake-fetch function and crashed mid-write,
+  leaving two empty leftover directories in the real `nucleva/outputs/` as
+  debris — not a bug that persisted after the fix, which was added in the
+  very next edit. Traced by timestamp, cleaned up, and confirmed with a
+  fresh full-suite re-run that `nucleva/outputs/` stays completely empty.
+- 47 automated tests passing project-wide (12 new for Stage 4, across
+  `test_downloads.py` and `test_trial_limit.py`): completed/partial/failed
+  jobs each consume exactly one trial run, a crash during fetching is
+  refunded, a crash during output generation is not, the 6th job after 5
+  genuine completions is correctly rejected (by the early `submit_job()`
+  check, since by then `trial_runs_used` has already reached the limit
+  through real completions — not a race), two users' trial counts are
+  independent, download ownership is enforced, and a job with no World 2/3
+  hits correctly has no FASTA file to download.
+- **Live end-to-end verification against real external APIs** (not
+  mocked), completing Task 1: submitted a real mixed-world file (`SRR000001`
+  — World 1, ENA; `NC_045512.2` — World 2, NCBI Entrez; `P69905` — World 3,
+  UniProt; plus one fabricated WGS-style accession expected not to exist)
+  through a running `uvicorn` server. Job correctly landed on `partial` (3
+  found, 1 `not_found`). The real downloaded Excel file was opened and
+  inspected directly: 6 correctly-populated sheets (All Results, Sequence
+  Records, Summary, For Galaxy, Species Breakdown, Not Found), with
+  `P69905` correctly identified as real human hemoglobin subunit alpha and
+  `NC_045512.2` correctly flagged as a species mismatch (its real organism
+  is *Severe acute respiratory syndrome coronavirus 2*, not the "Homo
+  sapiens" declared in the test file). The real downloaded FASTA file was
+  checked programmatically against every one of Task 0's acceptance
+  criteria: zero blank lines between records, every header immediately
+  preceded by a sequence line, and consistent 70-column wrapping across
+  both records. A second real user, signed up separately, was confirmed
+  blocked with `404` attempting to fetch both the first user's job metadata
+  and its downloads. The full 5-run trial limit was exercised against 5
+  genuinely completed jobs (not mocked) — `trial_runs_used` correctly
+  reached `5`, a real 6th submission was rejected with `403` by
+  `submit_job()`'s early check, and `trial_runs_used` never moved past `5`.
+  Server log reviewed directly: no errors across the entire run. Automated
+  suite re-confirmed passing (47/47) afterward, and all manual-verification
+  artifacts (uploaded files, generated outputs, test user accounts) were
+  cleaned up from the real `nucleva.db`/`uploads/`/`outputs/` afterward.
+  **This completes Task 1 as a whole.**
+
 ### Added — 2026-07-04 (Phase 0, Task 1, Stage 3 of 4 — job execution)
 - `nucleva/app/pipeline/runner.py` — `run_job(job_id)`, the function that
   actually executes a submitted job's fetch step. `POST /jobs/submit` now
