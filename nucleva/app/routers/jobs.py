@@ -2,14 +2,16 @@
 # JOB ROUTES — POST /jobs/submit, GET /jobs/, GET /jobs/{job_id}
 # ─────────────────────────────────────────────────────────────────────────────
 """
-Stage 2 of Task 1: file upload + job creation + accession classification.
-No live database fetching happens here — every JobAccession is created with
-status "queued" and stays that way until Stage 3 wires in real fetching.
+File upload + job creation + accession classification (Stage 2), and real
+fetch execution (Stage 3). Submitting a job enqueues a FastAPI
+BackgroundTask (run_job) that actually calls ENA/NCBI/DDBJ/Entrez/UniProt
+for every accession — see nucleva/app/pipeline/runner.py for why
+BackgroundTasks rather than asyncio.
 """
 import secrets
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
@@ -17,12 +19,14 @@ from ..auth import get_current_user
 from ..config import UPLOADS_DIR
 from ..database import get_db
 from ..pipeline.classify import SUPPORTED_EXTENSIONS, classify_file
+from ..pipeline.runner import run_job
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
 @router.post("/submit", response_model=schemas.JobOut, status_code=status.HTTP_201_CREATED)
 def submit_job(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
@@ -76,6 +80,8 @@ def submit_job(
 
     db.commit()
     db.refresh(job)
+
+    background_tasks.add_task(run_job, job.id)
     return job
 
 

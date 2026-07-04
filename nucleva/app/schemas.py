@@ -49,6 +49,7 @@ class JobAccessionOut(BaseModel):
     classification: str
     expected_species: str | None
     status: str
+    result_data: list[dict] | None
 
     model_config = ConfigDict(from_attributes=True)
 

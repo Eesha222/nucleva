@@ -6,6 +6,26 @@ Each test gets a fresh, isolated SQLite database (a temp file) so tests don't
 interfere with each other or with a developer's real nucleva.db. Shared here
 (rather than duplicated per test module) since both auth and job tests need
 the exact same isolated-client setup.
+
+The `client` fixture also fakes out the real fetch step by default: /jobs/
+submit's BackgroundTask executes synchronously inside TestClient's request
+cycle (confirmed empirically — it blocks until done, it doesn't defer), so
+without this, every submit test would make real ENA/NCBI/DDBJ/UniProt calls
+and could take several real seconds per accession on retries. Tests that
+want to exercise specific outcomes (partial/failed/error) override this with
+their own monkeypatch.setattr on the same target.
+
+It also points nucleva.app.pipeline.runner's SessionLocal at this same
+isolated test database. run_job() opens its own DB session directly via
+SessionLocal() (the standard pattern for BackgroundTasks — Depends()
+overrides only apply within request handling, not background work), so
+without this the background task would silently write to the real
+nucleva/nucleva.db on disk instead of the per-test temp database.
+
+Same isolation problem, same fix, for uploaded files: jobs.py writes
+uploads to config.UPLOADS_DIR directly (not through a dependency), so
+without overriding it every test run was littering the real
+nucleva/uploads/ with leftover files that were never cleaned up.
 """
 import sys
 from pathlib import Path
@@ -21,8 +41,12 @@ from nucleva.app.database import Base, get_db  # noqa: E402
 from nucleva.app.main import app  # noqa: E402
 
 
+def _fake_fetch_always_found(accession, expected_species, session):
+    return [{"sample_accession": accession, "status": "OK", "source_database": "FAKE (test default)"}]
+
+
 @pytest.fixture()
-def client(tmp_path):
+def client(tmp_path, monkeypatch):
     db_path = tmp_path / "test_nucleva.db"
     engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
     TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -35,7 +59,13 @@ def client(tmp_path):
         finally:
             db.close()
 
+    uploads_dir = tmp_path / "uploads"
+    uploads_dir.mkdir()
+
     app.dependency_overrides[get_db] = override_get_db
+    monkeypatch.setattr("nucleva.app.pipeline.runner.fetch_one_routed", _fake_fetch_always_found)
+    monkeypatch.setattr("nucleva.app.pipeline.runner.SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr("nucleva.app.routers.jobs.UPLOADS_DIR", uploads_dir)
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()

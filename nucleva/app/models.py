@@ -4,7 +4,7 @@
 import secrets
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
 
 from .database import Base
@@ -72,5 +72,9 @@ class JobAccession(Base):
     # kept separate from Job.status so a job with a few failures isn't marked
     # fully failed. Stays "queued" until Stage 3 actually fetches it.
     status = Column(String, default="queued", nullable=False)
+    # Raw result row(s) from fetch_one_routed() (or a synthesized error row) —
+    # a list of dicts, stored as-is. Populated once Stage 3 fetches this
+    # accession; None until then.
+    result_data = Column(JSON, nullable=True)
 
     job = relationship("Job", back_populates="accessions")
