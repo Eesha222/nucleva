@@ -6,7 +6,6 @@ from sqlalchemy.orm import Session
 
 from .. import models, schemas
 from ..auth import create_access_token, get_current_user, hash_password, verify_password
-from ..config import TRIAL_RUN_LIMIT
 from ..database import get_db
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -82,5 +81,5 @@ def me(current_user: models.User = Depends(get_current_user)):
         is_verified=current_user.is_verified,
         created_at=current_user.created_at,
         trial_runs_used=current_user.trial_runs_used,
-        trial_run_limit=TRIAL_RUN_LIMIT,
+        trial_run_limit=current_user.trial_run_limit,
     )

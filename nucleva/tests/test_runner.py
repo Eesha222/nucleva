@@ -10,7 +10,7 @@ approach as Stages 1-2), not in this automated suite.
 """
 from pathlib import Path
 
-from conftest import signup_verify_login
+from conftest import result_row, signup_verify_login
 
 FIXTURES = Path(__file__).parent / "fixtures"
 MIXED_FILE = (FIXTURES / "mixed_accessions.txt").read_bytes()
@@ -37,7 +37,7 @@ def test_job_completes_when_every_accession_is_found(client):
 
 def test_job_failed_when_nothing_is_found(client, monkeypatch):
     def fake_fetch(accession, expected_species, session):
-        return [{"sample_accession": accession, "status": "NOT_FOUND", "source_database": "nowhere"}]
+        return [result_row(accession, status="NOT_FOUND", source_database="nowhere")]
 
     monkeypatch.setattr("nucleva.app.pipeline.runner.fetch_one_routed", fake_fetch)
 
@@ -52,8 +52,8 @@ def test_job_failed_when_nothing_is_found(client, monkeypatch):
 def test_job_partial_when_results_are_mixed(client, monkeypatch):
     def fake_fetch(accession, expected_species, session):
         if accession == "ERR1234567":
-            return [{"sample_accession": accession, "status": "OK", "source_database": "ENA"}]
-        return [{"sample_accession": accession, "status": "NOT_FOUND", "source_database": "nowhere"}]
+            return [result_row(accession, status="OK", source_database="ENA")]
+        return [result_row(accession, status="NOT_FOUND", source_database="nowhere")]
 
     monkeypatch.setattr("nucleva.app.pipeline.runner.fetch_one_routed", fake_fetch)
 
@@ -71,7 +71,7 @@ def test_accession_marked_error_on_unexpected_fetch_exception(client, monkeypatc
     def fake_fetch(accession, expected_species, session):
         if accession == "P12345":
             raise RuntimeError("simulated crash for this one accession")
-        return [{"sample_accession": accession, "status": "OK", "source_database": "FAKE"}]
+        return [result_row(accession, status="OK")]
 
     monkeypatch.setattr("nucleva.app.pipeline.runner.fetch_one_routed", fake_fetch)
 
@@ -98,8 +98,58 @@ def test_job_never_left_running_if_fetch_setup_crashes(client, monkeypatch):
 
     job = client.get(f"/jobs/{job_id}", headers=headers).json()
     assert job["status"] == "failed"
+    assert job["status_detail"] == "Internal error while fetching — please try again."
     # Nothing ever got a chance to run — accessions stay at their pre-fetch status.
     assert all(a["status"] == "queued" for a in job["accessions"])
+
+    # A crash during the fetch step itself is refunded — the trial run
+    # reserved before fetching started should be given back.
+    me = client.get("/auth/me", headers=headers).json()
+    assert me["trial_runs_used"] == 0
+
+
+def test_completed_job_consumes_exactly_one_trial_run(client):
+    headers = signup_verify_login(client, email="g@example.com")
+    _submit(client, headers)
+
+    me = client.get("/auth/me", headers=headers).json()
+    assert me["trial_runs_used"] == 1
+
+
+def test_job_with_nothing_found_still_consumes_a_trial_run(client, monkeypatch):
+    # Genuinely fetching and finding nothing is a real, completed fetch
+    # attempt (real external API cost incurred) — distinct from a crash,
+    # and NOT refunded.
+    def fake_fetch(accession, expected_species, session):
+        return [result_row(accession, status="NOT_FOUND")]
+
+    monkeypatch.setattr("nucleva.app.pipeline.runner.fetch_one_routed", fake_fetch)
+
+    headers = signup_verify_login(client, email="h@example.com")
+    _submit(client, headers)
+
+    me = client.get("/auth/me", headers=headers).json()
+    assert me["trial_runs_used"] == 1
+
+
+def test_output_generation_crash_not_refunded(client, monkeypatch):
+    # Fetching succeeds (real API cost already incurred) but packaging the
+    # results crashes — this should NOT be refunded, per the confirmed
+    # design: only a crash during the fetch step itself is.
+    def boom(job):
+        raise RuntimeError("simulated output generation failure")
+
+    monkeypatch.setattr("nucleva.app.pipeline.runner.generate_outputs", boom)
+
+    headers = signup_verify_login(client, email="i@example.com")
+    job_id = _submit(client, headers).json()["id"]
+
+    job = client.get(f"/jobs/{job_id}", headers=headers).json()
+    assert job["status"] == "failed"
+    assert "preparing your results failed" in job["status_detail"]
+
+    me = client.get("/auth/me", headers=headers).json()
+    assert me["trial_runs_used"] == 1
 
 
 def test_submit_response_reflects_pre_fetch_state(client):

@@ -14,6 +14,9 @@ module-level entrez_rate_limiter, so importing it here is what makes that
 limiter genuinely global across every job from every user: this module
 (and therefore ena_pipeline.py) is only ever loaded once per running
 FastAPI process.
+
+Stage 4 also reuses save_results() (multi-sheet Excel + Task 0's corrected
+FASTA writer) unchanged — see pipeline/outputs.py.
 """
 import sys
 from pathlib import Path
@@ -22,4 +25,4 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from ena_pipeline import MAX_WORKERS, fetch_one_routed  # noqa: E402
+from ena_pipeline import MAX_WORKERS, fetch_one_routed, save_results  # noqa: E402

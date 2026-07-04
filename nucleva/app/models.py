@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
 
+from .config import TRIAL_RUN_LIMIT
 from .database import Base
 
 
@@ -24,10 +25,18 @@ class User(Base):
     verification_token = Column(String, unique=True, index=True, nullable=True)
     created_at = Column(DateTime, default=_utcnow, nullable=False)
 
-    # Trial limit enforced server-side (Task 1 requirement #4) — counted only
-    # when a job actually reaches the fetch step, not at submission time, so
-    # it can't be bypassed by resubmitting a job that never ran.
+    # Trial limit enforced server-side (Task 1 requirement #4) — reserved
+    # atomically at the fetch step (see pipeline/runner.py), not at job
+    # submission, so it can't be bypassed by resubmitting a job that never
+    # ran. Refunded if the fetch step crashes due to an internal error (not
+    # a limit rejection, not a genuine not-found result).
     trial_runs_used = Column(Integer, default=0, nullable=False)
+    # Per-user limit, snapshotted from config.TRIAL_RUN_LIMIT at signup time
+    # rather than read live from config on every check. This is what makes
+    # grandfathering possible: early beta testers who sign up while the
+    # config default is still e.g. 5 keep 5 forever, even after the config
+    # default is later lowered for everyone who signs up afterward.
+    trial_run_limit = Column(Integer, default=lambda: TRIAL_RUN_LIMIT, nullable=False)
 
     jobs = relationship("Job", back_populates="user", cascade="all, delete-orphan")
 
@@ -47,9 +56,20 @@ class Job(Base):
     # completed | failed | partial. Stage 2 only ever creates "queued" jobs —
     # Stage 3 is what drives the rest of this lifecycle.
     status = Column(String, default="queued", nullable=False)
+    # Plain-language reason for a job-level failure (trial limit reached,
+    # internal crash, output generation failure) — None for normal
+    # completed/partial jobs. Per-accession failure detail already lives in
+    # JobAccession.result_data; this is the job-level equivalent.
+    status_detail = Column(String, nullable=True)
     total_accessions = Column(Integer, default=0, nullable=False)
     created_at = Column(DateTime, default=_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+    # Set once Stage 4 output generation succeeds; None until then (or
+    # permanently, if the job never reached a state where output makes sense).
+    excel_path = Column(String, nullable=True)
+    # None if the job genuinely has no World 2/3 sequence records to export,
+    # not just "not generated yet" — check excel_path/status to distinguish.
+    fasta_path = Column(String, nullable=True)
 
     user = relationship("User", back_populates="jobs")
     accessions = relationship(

@@ -17,13 +17,55 @@ Concurrency note: worker threads only perform the network fetch itself
 (pure function, no DB access). All database writes happen back on this
 function's own thread, one at a time, as each future completes —
 SQLAlchemy sessions aren't safe for concurrent use from multiple threads.
+
+Trial-limit accounting (Task 1 requirement #4, Stage 4): a trial run is
+reserved atomically, in the database, before any fetching starts — this is
+what makes it impossible to bypass via two near-simultaneous submissions
+from the same user (the database serializes the conditional UPDATE, not a
+Python-side read-then-write). If the fetch step then crashes due to an
+internal error (not a real fetch outcome — see the two try/except blocks in
+run_job()), that reservation is refunded, since the user shouldn't lose a
+trial run to our own bug. A crash during output generation, after fetching
+already succeeded, is NOT refunded — real external API cost was already
+incurred by that point.
 """
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from sqlalchemy import update
+
 from .. import models
 from ..database import SessionLocal
 from .fetchers import MAX_WORKERS, fetch_one_routed
+from .outputs import generate_outputs
+
+
+def _reserve_trial_run(db, user_id: int) -> bool:
+    """
+    Atomically increments trial_runs_used only if still under the user's own
+    trial_run_limit, in one conditional UPDATE. Returns whether it succeeded.
+    Safe under concurrent job submissions from the same user — the database
+    enforces the check, not a Python-side read-then-write.
+    """
+    result = db.execute(
+        update(models.User)
+        .where(models.User.id == user_id, models.User.trial_runs_used < models.User.trial_run_limit)
+        .values(trial_runs_used=models.User.trial_runs_used + 1)
+    )
+    db.commit()
+    return result.rowcount > 0
+
+
+def _refund_trial_run(db, user_id: int) -> None:
+    """Compensating decrement for a job that reserved a trial run but then
+    crashed due to an internal error before completing a real fetch attempt.
+    Floor-protected at 0 the same way the reservation is capped at the limit."""
+    db.execute(
+        update(models.User)
+        .where(models.User.id == user_id, models.User.trial_runs_used > 0)
+        .values(trial_runs_used=models.User.trial_runs_used - 1)
+    )
+    db.commit()
 
 
 def _fetch_safe(accession: str, expected_species: dict, session: requests.Session):
@@ -87,6 +129,12 @@ def run_job(job_id: int) -> None:
         if job is None:
             return  # job was deleted before this background task ran
 
+        if not _reserve_trial_run(db, job.user_id):
+            job.status = "failed"
+            job.status_detail = "Trial limit reached — no runs remaining on your account."
+            db.commit()
+            return  # zero external API calls for a trial-limit-rejected job
+
         job.status = "running"
         db.commit()
 
@@ -94,9 +142,27 @@ def run_job(job_id: int) -> None:
             _fetch_all_accessions(db, job)
         except Exception as e:
             # Whatever else goes wrong, never leave a job stuck on "running"
-            # forever — a tester would just see an unexplained spinner.
+            # forever — a tester would just see an unexplained spinner. This
+            # is a genuine internal error, not a fetch outcome, so refund the
+            # trial run reserved above rather than charging the user for a
+            # bug on our side.
             print(f"[nucleva] Job {job_id} crashed during fetch: {e}")
             job.status = "failed"
+            job.status_detail = "Internal error while fetching — please try again."
+            _refund_trial_run(db, job.user_id)
+            db.commit()
+            return
+
+        try:
+            generate_outputs(job)
+            db.commit()
+        except Exception as e:
+            # Fetching already succeeded and spent real external API calls by
+            # this point, so this is NOT refunded — only a crash during the
+            # fetch step itself is.
+            print(f"[nucleva] Job {job_id} crashed during output generation: {e}")
+            job.status = "failed"
+            job.status_detail = "Fetching succeeded but preparing your results failed — please contact support."
             db.commit()
     finally:
         db.close()

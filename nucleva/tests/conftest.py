@@ -25,7 +25,10 @@ nucleva/nucleva.db on disk instead of the per-test temp database.
 Same isolation problem, same fix, for uploaded files: jobs.py writes
 uploads to config.UPLOADS_DIR directly (not through a dependency), so
 without overriding it every test run was littering the real
-nucleva/uploads/ with leftover files that were never cleaned up.
+nucleva/uploads/ with leftover files that were never cleaned up. Stage 4
+adds a third instance of the exact same problem: pipeline/outputs.py writes
+generated Excel/FASTA files to config.OUTPUTS_DIR directly, so that's
+overridden here too.
 """
 import sys
 from pathlib import Path
@@ -41,8 +44,38 @@ from nucleva.app.database import Base, get_db  # noqa: E402
 from nucleva.app.main import app  # noqa: E402
 
 
+def result_row(accession, status="OK", source_database="FAKE (test)",
+               species_match="Not verified (no expected species)", record_type="sra_run"):
+    """
+    A fully-shaped fake fetch result, matching every field ena_pipeline.py's
+    real fetch_one()/fetch_one_world2()/fetch_one_world3() always populate —
+    save_results() (reused unchanged for Stage 4 output generation) expects
+    all of these to be present, since real fetch results always have them.
+    Test fake-fetch functions should build on this rather than returning
+    bare minimal dicts, which crash save_results() on a missing column in a
+    way that can never happen with real fetch results.
+    """
+    return {
+        "sample_accession": accession,
+        "run_accession": accession if status == "OK" else "NOT_FOUND",
+        "experiment_accession": "N/A",
+        "species_in_db": "N/A",
+        "expected_species": "N/A",
+        "species_match": species_match,
+        "tax_id": "N/A",
+        "source_database": source_database,
+        "library_strategy": "N/A",
+        "library_layout": "N/A",
+        "instrument_platform": "N/A",
+        "instrument_model": "N/A",
+        "fastq_ftp": "N/A",
+        "status": status,
+        "record_type": record_type,
+    }
+
+
 def _fake_fetch_always_found(accession, expected_species, session):
-    return [{"sample_accession": accession, "status": "OK", "source_database": "FAKE (test default)"}]
+    return [result_row(accession, status="OK")]
 
 
 @pytest.fixture()
@@ -61,11 +94,14 @@ def client(tmp_path, monkeypatch):
 
     uploads_dir = tmp_path / "uploads"
     uploads_dir.mkdir()
+    outputs_dir = tmp_path / "outputs"
+    outputs_dir.mkdir()
 
     app.dependency_overrides[get_db] = override_get_db
     monkeypatch.setattr("nucleva.app.pipeline.runner.fetch_one_routed", _fake_fetch_always_found)
     monkeypatch.setattr("nucleva.app.pipeline.runner.SessionLocal", TestingSessionLocal)
     monkeypatch.setattr("nucleva.app.routers.jobs.UPLOADS_DIR", uploads_dir)
+    monkeypatch.setattr("nucleva.app.pipeline.outputs.OUTPUTS_DIR", outputs_dir)
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()

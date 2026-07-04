@@ -58,6 +58,7 @@ class JobOut(BaseModel):
     id: int
     filename: str
     status: str
+    status_detail: str | None
     total_accessions: int
     created_at: datetime
     updated_at: datetime
@@ -70,6 +71,7 @@ class JobListItemOut(BaseModel):
     id: int
     filename: str
     status: str
+    status_detail: str | None
     total_accessions: int
     created_at: datetime
     updated_at: datetime
