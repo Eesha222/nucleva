@@ -265,7 +265,7 @@ Ensembl's FTP server has been intermittently unreliable when accessed from Galax
 
 ## Current Status
 
-*Last updated 2026-07-04, during Phase 0 engineering work — see `PHASE0_BRIEF.md`.*
+*Last updated 2026-07-05, during Phase 1 engineering work — see `PHASE1_BRIEF.md`.*
 
 | Phase | Component | Status |
 |---|---|---|
@@ -274,6 +274,8 @@ Ensembl's FTP server has been intermittently unreliable when accessed from Galax
 | Phase 1 | Species verification (World 1/2/3) | ✅ Built and tested |
 | Phase 1 | FASTA output (World 2/3) | ✅ Built and tested — blank-line-between-records bug fixed 2026-07-03 (Task 0), see `CHANGELOG.md` |
 | Phase 1 | Global NCBI Entrez rate limiter (`rate_limiter.py`) | ✅ Built 2026-07-04 (Task 1, Stage 3) — also fixes a pre-existing bug where the CLI never used its full 10/sec allowance even with an API key configured |
+| Phase 1 | Accession classification coverage fixes — SRA Study (SRP/ERP/DRP) + `AC_` prefix pattern gaps (Fix 1); RefSeq protein World 4 + Assembly metadata-only routing (Fix 2) | ✅ Fixed and verified 2026-07-05, see `CHANGELOG.md` and `docs/KNOWN_ISSUES.md` K-017/K-018 |
+| Phase 1 | Task 2 — stress-test classification against real, messy files sourced from published papers | 🔲 **Not started.** A 27-accession *synthetic coverage fixture* (one clean example per documented category, hand-built to check pattern/routing coverage) was tested 2026-07-05 and is what found Fix 1/Fix 2 above — this is groundwork for Task 2, not Task 2 itself. No real messy paper files (merged headers, embedded-in-prose accessions, scanned PDFs, non-English headers, etc.) have been sourced or run yet. See `PHASE1_BRIEF.md` Task 2. |
 | Phase 2 | Galaxy bridge (`galaxy_bridge.py`) | ⚠️ Built, not fully verified end-to-end — deliberately excluded from beta (Task 3) |
 | Phase 3 | Web app — Foundation (FastAPI, DB, config) | ✅ Built 2026-07-03 (Task 1, Stage 1) |
 | Phase 3 | Web app — Authentication (signup, verify, login, JWT) | ✅ Built 2026-07-03 (Task 1, Stage 1) |
@@ -288,6 +290,10 @@ Ensembl's FTP server has been intermittently unreliable when accessed from Galax
 > **What "built and verified" means for Task 1 Stage 3 (2026-07-04):** two distinct kinds of verification, not just one. (1) **35 automated tests passing** project-wide (6 of them new for Stage 3), all deterministic — the fetch step itself is monkeypatched with a fake in the automated suite specifically so tests don't depend on live network availability or NCBI/ENA/DDBJ/UniProt actually being reachable at test-run time. (2) **A real, live end-to-end run against the actual external APIs** — not mocked — submitted through a running `uvicorn` server: a genuine mixed-world file (a real SRA run accession, a real RefSeq accession, a real UniProt accession, and one fabricated invalid accession) came back with job status correctly `partial` (3 found, 1 correctly `not_found`), and the species-verification logic correctly caught a genuine mismatch on real data (the RefSeq accession used, `NC_045512.2`, is the SARS-CoV-2 reference genome — its real organism did not match the "Homo sapiens" declared in the test file). Both kinds of verification are recorded in full detail in `CHANGELOG.md`.
 >
 > **Task 1 Stage 4 status (2026-07-04): built AND verified — Task 1 as a whole is now done.** Output generation (Excel + FASTA, reusing Task 0's fix), the authenticated download endpoint, and trial-limit enforcement (an atomic reserve-then-refund design — see `DECISIONS.md` D-019 — plus a per-user `trial_run_limit` column for grandfathering beta testers, D-020) are all built, with 47 automated tests passing project-wide. The same second kind of verification Stage 3 required was carried out and passed: a real live run against a running `uvicorn` server, a genuine mixed-world file (real SRA/RefSeq/UniProt accessions plus one fabricated one) came back `partial` as expected, the real downloaded Excel file was opened and its 6 sheets checked (including the correctly-flagged species mismatch on `NC_045512.2`), the real downloaded FASTA file was checked against every one of Task 0's acceptance criteria (zero blank lines, every header preceded by a sequence line, consistent 70-column wrapping), cross-user download access was confirmed blocked (`404`), and the full 5-run trial limit was exercised against 5 genuinely completed jobs followed by a real 6th rejection (`403`), with `trial_runs_used` never moving past 5. Full detail in `CHANGELOG.md`. Multi-file submission (mirroring the CLI's up-to-10-files-at-once capability) remains an explicit, confirmed deferral, not a gap in Task 1 — see `docs/KNOWN_ISSUES.md` K-016.
+>
+> **Accession classification coverage fixes (2026-07-05), ahead of Task 2 proper.** Before sourcing real messy files for Task 2, a 27-accession *synthetic coverage fixture* — one clean, hand-built example per documented category, not a real-world messy file — was submitted through the actual running web app to sanity-check classification/routing coverage first. It found four bugs, fixed in two sequential passes: **Fix 1** — `SRP`/`ERP`/`DRP` (SRA Study accessions) and `AC_` (a RefSeq genomic prefix) were invisible to `ACCESSION_PATTERN` entirely, silently dropped before classification ever ran, not just misclassified. **Fix 2** — `NP_`/`XP_`/`YP_`/`WP_`/`AP_` (RefSeq protein accessions) were misrouted to the nucleotide Entrez database (`db=nuccore`) instead of the protein one (`db=protein`), always returning `NOT_FOUND` regardless of validity; fixed via a new World 4 fetch path. `GCA_`/`GCF_` (genome assembly accessions) were also misrouted the same way, but assembly accessions have no single fetchable sequence at all (confirmed live — NCBI's own `efetch` rejects `rettype=fasta` for `db=assembly`), so the fix is deliberately metadata-only: organism, species-match, and the official FTP path, never sequence content — consistent with this project's existing rule against ever bulk-downloading full genomes to the user's machine. All four fixes are verified: a 42-case reference-table regression test (`tests/test_accession_classification.py`), the full 97+35 automated test suite, and live end-to-end runs through the actual running web app with real downloaded Excel/FASTA output. Full detail in `CHANGELOG.md` and `docs/KNOWN_ISSUES.md` K-017/K-018; design reasoning in `DECISIONS.md`.
+>
+> **Important distinction**: the coverage-fixture testing above is groundwork that happened to find real bugs — it is **not** Task 2 itself. Task 2 (per `PHASE1_BRIEF.md`) requires sourcing 5-10 real, messy supplementary-data files from actual published papers (merged Excel headers, accessions embedded in prose, scanned-image PDFs, non-English headers, mixed-world columns, etc.) and running them through the app as a real user would. That work has not started yet.
 
 ---
 
@@ -433,10 +439,8 @@ nucleva/                    ← Phase 3 web app
 
 ## Cross-References
 
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — system design and data flow
 - [`PROJECT_HISTORY.md`](PROJECT_HISTORY.md) — full development narrative
 - [`DECISIONS.md`](DECISIONS.md) — reasoning behind every major choice
-- [`TODO.md`](TODO.md) — prioritized task list
 - [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) — active bugs and gaps
 - [`docs/SECURITY.md`](docs/SECURITY.md) — credential and key management
 - [`TERMS_OF_SERVICE.md`](TERMS_OF_SERVICE.md) — software license and sequence data disclaimer

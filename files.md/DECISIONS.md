@@ -366,11 +366,60 @@ Each entry documents a major decision, the context it was made in, alternatives 
 
 ---
 
+## D-021: RefSeq protein accessions get their own World 4 fetch path (`db=protein`), rather than being merged into World 2
+
+**Decision**: `NP_`/`XP_`/`YP_`/`WP_`/`AP_` (RefSeq protein) accessions are classified as a new type, `'refseq_protein'`, routed through a new `fetch_one_refseq_protein()` querying NCBI Entrez `db=protein` — not folded into the existing `'refseq'` type (World 2, `db=nuccore`).
+
+**Context**: Phase 1 Task 2 coverage testing found these 5 prefixes were previously lumped into `'refseq'` and always routed to `db=nuccore`, which cannot resolve a protein accession — every one silently came back `NOT_FOUND` regardless of validity, confirmed live for all 5 prefixes against the correct database. A fix was needed; the question was where the fixed logic should live.
+
+**Alternatives considered**: Keep `record_type = 'refseq'` for both nucleotide and protein prefixes, and branch on prefix *inside* `fetch_one_world2()` to pick `db=nuccore` vs `db=protein` (rejected — this recreates the exact ambiguity that caused the bug: one type name silently meaning two different databases depending on hidden prefix logic, discoverable only by reading the function body). Merge these into World 3 (`uniprot_protein`) since both are "protein data" (rejected — `CLAUDE.md` and the existing codebase define World 3 specifically as UniProt; RefSeq protein is a different database with a different API shape (NCBI Entrez esummary/efetch vs UniProt REST), so merging would make `WORLD_3_TYPES`/`fetch_one_world3()` internally inconsistent the same way the original bug was).
+
+**Pros**: `record_type` stays an unambiguous 1:1 mapping to "which fetch function, which database" — the property that was violated before. Follows an extensibility pattern this project had already pre-committed to in `CLAUDE.md` ("Per-world fetch functions follow the pattern `fetch_one_world2`, `fetch_one_world3`... If a World 4 is ever added, continue this naming pattern — `fetch_one_world4`"), so this isn't a new precedent, just the first use of one already anticipated. `query_entrez_protein()`/`fetch_one_refseq_protein()` mirror the existing nucleotide functions almost line-for-line, keeping the diff small and easy to review against the known-working original.
+
+**Cons**: One more type name and fetch function to keep in sync across `WORLD_*_TYPES`, `fetch_one_routed()`, and `save_results()`'s `record_world_mask` — a fourth place classification changes must be threaded through instead of three. Slight naming asymmetry: "World 4" sits conceptually inside what a user would still think of as "RefSeq," so the 1/2/3/4 numbering doesn't map cleanly onto "which database" for a reader unfamiliar with the history.
+
+**Reason for choosing**: The property that broke last time (one type name, one meaning) is worth protecting even at the cost of a slightly less intuitive "World 4" label, and the naming convention was already pre-approved for exactly this situation.
+
+**Future implications**: If another NCBI Entrez sub-database needs its own routing in the future (e.g. `db=genome` for something not covered by nuccore/protein/assembly), the precedent here is: give it its own type and its own `fetch_one_worldN()`, don't overload an existing type's meaning.
+
+---
+
+## D-022: Genome assembly accessions (`GCA_`/`GCF_`) are metadata-only — never fetch sequence content
+
+**Decision**: `fetch_one_assembly()` returns organism, species-match, assembly status, and the official NCBI FTP path for a `GCA_`/`GCF_` accession — and deliberately never attempts to fetch or download actual sequence/genome content.
+
+**Context**: These accessions were also misrouted to `fetch_one_world2()`/`db=nuccore` (same bug class as D-021), but confirmed live that this isn't fixable the same way: NCBI's `efetch` explicitly rejects `rettype=fasta` for `db=assembly` ("Database: assembly - is not supported for rettype=fasta"). An assembly accession has no single fetchable sequence — it refers to a whole genome package (multi-hundred-MB to multi-GB, many files), not one record.
+
+**Alternatives considered**: Download the full genome package from the FTP path and extract/embed sequence data the same way World 2/3/4 do (rejected outright — directly contradicts this project's own established rule, `CLAUDE.md` Performance Expectations: "Never attempt to download these to the user's local machine by default," a lesson already learned the hard way via repeated Ensembl FTP failures during Phase 2 development, see `PROJECT_HISTORY.md`). Mark assembly accessions as permanently unsupported / always `NOT_FOUND` with a clear error message instead of building any fetch path (considered — simpler, but throws away real, easily obtainable metadata and species-verification value for no benefit, when the FTP path alone is useful to a researcher).
+
+**Pros**: Consistent with the project's one hard-won rule about large files. Still gives the user genuine value — confirmed species match and a direct FTP link — without the risk, cost, or latency of a multi-GB download inside a web request. `ftp_path` is close to free to add (one new column, one new field) and directly actionable for a researcher who wants the genome themselves or plans to feed it to Galaxy.
+
+**Cons**: Assembly rows are shaped differently from every other World 2/3/4 row (no `fasta_preview` content, no `_fasta_full` key at all, one extra `ftp_path` field) — this heterogeneity was the direct cause of a real crash found and fixed during this same work (`format_fasta_record()` choking on a pandas `NaN` where a row simply lacks a key other rows have). Any future code that assumes every "Sequence Records" row has FASTA content needs to be aware assembly rows are the exception.
+
+**Reason for choosing**: The no-bulk-download rule is a settled, hard-won project principle, not open for reconsideration on this pass — metadata-only is the only option consistent with it that still returns real, useful information.
+
+**Future implications**: Any future accession type whose real data is "too large to fetch directly" (e.g. a hypothetical future WGS master record, or a future Ensembl/UCSC integration) should default to this same metadata-plus-FTP-path shape rather than attempting a direct download, and should explicitly set `_fasta_full` absent (not empty string) so it's excluded from FASTA output — and any code touching `ok_world2`/FASTA-writing should assume rows may not all have the same key set.
+
+---
+
+## OPEN — not yet decided: how should Study/BioProject accessions that expand to very large row counts be handled?
+
+**Status**: Explicitly unresolved. Do not treat this as settled — flagging it so it isn't silently forgotten.
+
+**The question**: Fix 1 (see `docs/KNOWN_ISSUES.md` K-017) made `SRP`/`ERP`/`DRP` (SRA Study) accessions classify correctly and route through the existing multi-row-expansion mechanism `fetch_one()` already uses for BioProject accessions. Live-verified during that fix: a single real Study accession (`SRP000032`) expanded to **3,273 real run rows** from one row in the input file. BioProject accessions can be larger still — the README's own example cites a real BioProject with 39,394 runs. Neither this project's UI/output design nor its trial-limit accounting has ever been evaluated against a single accession producing thousands of output rows:
+- The per-job trial-run reservation (`DECISIONS.md` D-019) counts one reservation per `Job`, not per row produced — is that still the intended behavior when one accession in that job explodes into thousands of rows, effectively giving one trial run "for free" relative to a job with the same accession count but no Study/BioProject expansion?
+- Is a 39,394-row single-sheet Excel output (the "All Results" sheet) actually usable, or does it need pagination/summarization/truncation with a clear "N more rows, see X" notice above some threshold?
+- Should there be a warning to the user *before* submission when a file contains a Study/BioProject accession, similar to the planned multi-file-submission warning (`docs/KNOWN_ISSUES.md` K-016)?
+
+**Why this isn't resolved yet**: Out of scope for the accession-classification coverage fixes (Fix 1/Fix 2) this session — those were about correctness (does the accession resolve at all, in the right database), not about output/UX design at scale. Nothing in `PHASE0_BRIEF.md` or `PHASE1_BRIEF.md` has asked for this to be addressed yet, and it hasn't come up in real usage (no real user has submitted a Study/BioProject accession through the web app yet — the 3,273-row test above was a one-off live verification, immediately cleaned up afterward).
+
+**Possible directions, not yet chosen between**: cap/paginate large single-accession expansions in the output; surface a pre-submission warning; charge trial-run cost proportional to rows produced rather than per-job; or decide the current per-job behavior is fine as-is and this is a non-issue until real usage says otherwise.
+
+---
+
 ## Cross-References
 - [`PROJECT_HISTORY.md`](PROJECT_HISTORY.md) — full narrative context for every decision above
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — how these decisions manifest in the current system design
-- [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) — open issues stemming from some of these decisions (notably D-008, D-011, D-013, D-018, D-020)
-- [`TODO.md`](TODO.md) — future work items referenced above
+- [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) — open issues stemming from some of these decisions (notably D-008, D-011, D-013, D-018, D-020, D-021, D-022)
 - [`TERMS_OF_SERVICE.md`](TERMS_OF_SERVICE.md) — terms document embodying D-016
 - [`COMPLIANCE_REVIEW.md`](COMPLIANCE_REVIEW.md) — terms of use analysis of underlying data sources
 

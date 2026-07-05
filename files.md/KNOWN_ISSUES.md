@@ -242,8 +242,19 @@ This document tracks every known bug, limitation, open question, and potential r
 
 ---
 
+## K-019: Open question — how should Study/BioProject accessions that expand to very large row counts be handled?
+
+**Status**: Open, unresolved — not a bug, a design question surfaced by K-017's fix.
+
+**Description**: Fixing `SRP`/`ERP`/`DRP` (SRA Study) accessions to classify correctly (K-017) means they now route through the same multi-row-expansion mechanism BioProject accessions already use. Live-verified during that fix: one real Study accession (`SRP000032`) expanded to **3,273 real run rows** from a single row in the input file. BioProject accessions can be larger still — the README's own example cites a real BioProject with 39,394 runs. Neither the per-job trial-run accounting (`DECISIONS.md` D-019, one reservation per `Job` regardless of rows produced) nor the Excel output design (a single "All Results" sheet) has ever been evaluated against one accession producing thousands of rows.
+
+**Impact**: None today — no real user has submitted a Study/BioProject accession through the web app yet; the 3,273-row case above was a one-off live verification, cleaned up immediately afterward. But it's a real, live-confirmed possibility waiting for the first real user who submits one.
+
+**Possible solution**: Not yet decided between several directions (cap/paginate large single-accession expansions in the output, a pre-submission warning, per-row rather than per-job trial cost, or deciding current behavior is fine as-is). See `DECISIONS.md`'s open entry ("OPEN — not yet decided") for full framing — deliberately not resolved here or there yet.
+
+---
+
 ## Cross-References
-- [`../DECISIONS.md`](../DECISIONS.md) — decisions that produced several of these issues (D-008, D-011, D-013, D-014, D-017, D-018, D-019)
+- [`../DECISIONS.md`](../DECISIONS.md) — decisions that produced several of these issues (D-008, D-011, D-013, D-014, D-017, D-018, D-019, D-021, D-022, and the open Study/BioProject-scale question referenced by K-019)
 - [`../PROJECT_HISTORY.md`](../PROJECT_HISTORY.md) — full narrative context
-- [`../TODO.md`](../TODO.md) — prioritized action items addressing these issues
 - [`SECURITY.md`](SECURITY.md) — full detail on the security-related issues above (K-002, K-003, K-010)

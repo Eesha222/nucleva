@@ -94,6 +94,16 @@ Records" sheet showing the correct `ftp_path` for the assembly row, and the
 real downloaded FASTA file containing only the protein sequence with zero
 attempt to fetch the genome.
 
+Design reasoning for both Fix 2 choices (World 4 vs. merging into World 2;
+metadata-only for assembly vs. any form of download) recorded in
+`DECISIONS.md` D-021/D-022. One open question surfaced but deliberately
+**not** resolved during this work: Study/BioProject accessions can expand
+to thousands of output rows from a single input row (live-verified:
+`SRP000032` alone produced 3,273 real run rows) — output/UX design and
+trial-run accounting at that scale haven't been evaluated. See
+`docs/KNOWN_ISSUES.md` K-019 and the corresponding open entry in
+`DECISIONS.md`.
+
 ### Added — 2026-07-04 (Phase 0, Task 1, Stage 4 of 4 — outputs, downloads, trial limit)
 > **Status: DONE — code, 47 automated tests, and live end-to-end verification
 > against real APIs all complete. Task 1 as a whole is now done.** See the

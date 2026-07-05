@@ -16,8 +16,6 @@ The user is building this with the long-term intent of (a) validating it with re
 
 ## Architecture Summary
 
-Read `ARCHITECTURE.md` for full diagrams. In brief:
-
 - **Phase 1** (solid, tested on real data): `ena_pipeline.py` — reads a file, classifies each accession into one of three "worlds," queries the right database for each, verifies species, writes a multi-sheet Excel + FASTA output.
 - **Phase 2** (built, **not fully verified end-to-end**): `galaxy_bridge.py` — detects workflow type, resolves reference genomes, generates a SampleTable, submits to Galaxy. A known stage-ordering bug exists (see `docs/KNOWN_ISSUES.md`) — Stage 6 (genome resolution) is designed to query Galaxy's built-in genome list, but currently runs *before* Stage 8 establishes the Galaxy connection it needs.
 - **Phase 3** (foundation only): a planned FastAPI + SQLite web app wrapping Phase 1/2 with auth and trial limits. `models.py` and `auth.py` were drafted; the server (`main.py`) and any frontend do not exist yet.
@@ -104,7 +102,6 @@ Read `ARCHITECTURE.md` for full diagrams. In brief:
 
 ## Related Documents
 
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — technical design and diagrams
 - [`DECISIONS.md`](DECISIONS.md) — full reasoning behind each major engineering choice
 - [`PROJECT_HISTORY.md`](PROJECT_HISTORY.md) — chronological narrative of how the project was built
 - [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) — current real status of every component
