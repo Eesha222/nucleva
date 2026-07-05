@@ -47,6 +47,13 @@ ACCESS_TOKEN_EXPIRE_MINUTES: int = _cfg.get("access_token_expire_minutes", 60)
 # everyone who signs up afterward.
 TRIAL_RUN_LIMIT: int = _cfg.get("trial_run_limit", 5)
 
+# Invite-code gate for signup. The gate is ACTIVE only when this set is
+# non-empty — an empty list (the default in a fresh checkout / dev / tests)
+# leaves signup open exactly as before, so nothing here changes existing
+# behavior until you actually populate invite_codes in config.json for the
+# beta. One code is single-use (enforced by a unique column on User).
+INVITE_CODES: set = set(_cfg.get("invite_codes", []))
+
 DATABASE_URL = f"sqlite:///{DB_PATH}"
 
 UPLOADS_DIR.mkdir(exist_ok=True)

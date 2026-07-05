@@ -38,6 +38,14 @@ class User(Base):
     # default is later lowered for everyone who signs up afterward.
     trial_run_limit = Column(Integer, default=lambda: TRIAL_RUN_LIMIT, nullable=False)
 
+    # Invite code this account was created with, when the signup invite-code
+    # gate is active (config.INVITE_CODES non-empty). The unique constraint is
+    # what enforces single-use: a second signup with the same code raises an
+    # IntegrityError. Nullable, and multiple NULLs are allowed as distinct by
+    # both SQLite and Postgres, so gate-off accounts (invite_code = None) are
+    # unaffected.
+    invite_code = Column(String, unique=True, nullable=True)
+
     jobs = relationship("Job", back_populates="user", cascade="all, delete-orphan")
 
 

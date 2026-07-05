@@ -2,9 +2,10 @@
 # AUTH ROUTES — /auth/signup, /auth/verify, /auth/login, /auth/me
 # ─────────────────────────────────────────────────────────────────────────────
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import models, schemas
+from .. import config, models, schemas
 from ..auth import create_access_token, get_current_user, hash_password, verify_password
 from ..database import get_db
 
@@ -20,13 +21,36 @@ def signup(payload: schemas.SignupRequest, db: Session = Depends(get_db)):
             detail="An account with this email already exists.",
         )
 
+    # Invite-code gate — active only when codes are configured (empty set =
+    # gate off, signup open as before). Read config.INVITE_CODES at call time
+    # (not a module-level import) so it stays overridable in tests.
+    gate_active = bool(config.INVITE_CODES)
+    if gate_active and (payload.invite_code or "") not in config.INVITE_CODES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid or missing invite code.",
+        )
+
     user = models.User(
         email=payload.email,
         password_hash=hash_password(payload.password),
         verification_token=models.generate_verification_token(),
+        # Only recorded when the gate is active; its unique constraint enforces
+        # single-use (see models.User.invite_code).
+        invite_code=payload.invite_code if gate_active else None,
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        # When the gate is active, the only unique field that can collide here
+        # (email was already checked above) is a reused invite code.
+        detail = (
+            "This invite code has already been used." if gate_active
+            else "An account with this email already exists."
+        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
     db.refresh(user)
 
     # Dev mode: no email service wired up yet, so the verification link is

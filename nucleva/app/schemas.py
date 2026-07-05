@@ -9,6 +9,10 @@ from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
 class SignupRequest(BaseModel):
     email: EmailStr
     password: str
+    # Optional at the schema level; the router requires it only when the
+    # invite-code gate is active (config.INVITE_CODES non-empty). Keeping it
+    # optional here means gate-off signups (dev/tests) work unchanged.
+    invite_code: str | None = None
 
     @field_validator("password")
     @classmethod
