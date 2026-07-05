@@ -402,6 +402,24 @@ Each entry documents a major decision, the context it was made in, alternatives 
 
 ---
 
+## D-023: Config-driven invite-code gate on signup, not a full email-verification service
+
+**Decision**: Signup requires a valid `invite_code` only when `config.INVITE_CODES` (loaded from `nucleva/config.json`) is non-empty; an empty set (the default in a fresh checkout) leaves signup open exactly as before. A nullable, unique `invite_code` column on `User` enforces single-use — reusing a code raises an `IntegrityError`, returned to the client as `400`.
+
+**Context**: `docs/KNOWN_ISSUES.md` K-022 found the trial-run limit was meaningless in practice: signup returned its own verification token in the response body (self-verify with no inbox needed), and email-format validation doesn't bound distinct real users — anyone could create unlimited 5-run accounts. The beta's actual pool is a handful of hand-invited testers (`PHASE1_BRIEF.md`, "Launching to real testers"), not the general public, so the fix needed for *this stage* of the project is narrower than standing up a production email service.
+
+**Alternatives considered**: Wire a real SMTP/transactional-email sender and stop returning the token (rejected for now — solves the general-public case, which isn't the beta's actual shape; more infrastructure than the current problem requires; logged as a deliberate follow-up in K-022, not forgotten). Rate-limit signups by IP address (rejected — doesn't stop a determined user with rotating IPs or a residential proxy, and the actual bound needed is "did I invite this specific person," not "how fast are they signing up"). A single shared password/code for everyone with no per-signup tracking (rejected — gives no single-use accounting, so one leaked code still means unlimited accounts).
+
+**Pros**: Closes the actual hole this pass targets (unbounded account creation) with a minimal, reviewable change. Config-driven and backward-compatible — a fresh checkout and the automated test suite never see the gate active by default, so no existing test needed to change. Single-use enforcement is a database constraint (the `UNIQUE` column), not application-level bookkeeping that could race under concurrent signups — the same "let the database enforce it" philosophy already used for trial-run reservation (D-019).
+
+**Cons**: Does not, on its own, fix the token-in-response-body issue — the other half of K-022, still open. If the gate is ever left unconfigured (`invite_codes: []`) in a real deployment, the original unlimited-accounts bypass returns in full; the gate is a control you must remember to turn on, not a structural fix to the underlying leak. Requires hand-managing a list of codes in `config.json` rather than a self-service flow — doesn't scale past a hand-invited beta. Adding a column to an existing SQLAlchemy model requires deleting and recreating the local dev SQLite database (`Base.metadata.create_all` does not `ALTER` existing tables) — a one-time inconvenience for local development, no impact on a fresh Postgres deploy (Task 3).
+
+**Reason for choosing**: Matches the project's actual current shape — a 5-10 person, hand-invited beta, not open public signup — with the least new infrastructure, while leaving a clear, already-documented path (K-022) to the fuller fix once/if signup ever opens beyond invited testers.
+
+**Future implications**: Before signup is ever opened to the general public, K-022's remaining half must be completed first: stop returning the verification token in the signup response, and add a `DEV_MODE` config flag so the token-printing convenience is structurally impossible to leave active in a real deployment. The invite-code gate alone is not sufficient for open signup — it only holds as long as someone remembers to keep `invite_codes` populated.
+
+---
+
 ## OPEN — not yet decided: how should Study/BioProject accessions that expand to very large row counts be handled?
 
 **Status**: Explicitly unresolved. Do not treat this as settled — flagging it so it isn't silently forgotten.
@@ -419,7 +437,7 @@ Each entry documents a major decision, the context it was made in, alternatives 
 
 ## Cross-References
 - [`PROJECT_HISTORY.md`](PROJECT_HISTORY.md) — full narrative context for every decision above
-- [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) — open issues stemming from some of these decisions (notably D-008, D-011, D-013, D-018, D-020, D-021, D-022)
+- [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) — open issues stemming from some of these decisions (notably D-008, D-011, D-013, D-018, D-020, D-021, D-022, D-023)
 - [`TERMS_OF_SERVICE.md`](TERMS_OF_SERVICE.md) — terms document embodying D-016
 - [`COMPLIANCE_REVIEW.md`](COMPLIANCE_REVIEW.md) — terms of use analysis of underlying data sources
 

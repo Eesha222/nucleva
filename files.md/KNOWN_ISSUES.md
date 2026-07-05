@@ -254,7 +254,66 @@ This document tracks every known bug, limitation, open question, and potential r
 
 ---
 
+## K-020: Galaxy submission leaked World 2/3/4 placeholder "run accessions" past the exact-string filter
+
+**Status**: Fixed 2026-07-06 (found via independent repo audit — see `Fable Suggested.md`, finding P9).
+
+**Description**: `get_run_accessions()` in `galaxy_bridge.py` filtered out only the exact strings `"NOT_FOUND"`, `"N/A"`, and `""`. World 2/3/4 rows carry a placeholder `run_accession` value instead — e.g. `"N/A (sequence record, not a run)"` (`fetch_one_world2`/`fetch_one_refseq_protein`) or `"N/A (genome assembly, not a run)"` (`fetch_one_assembly`) — none of which equal the exact strings being filtered. On the integrated path (`ena_pipeline.py --input file --galaxy` → `process_one_file` → `submit_to_galaxy` → `run_galaxy_bridge` → `get_run_accessions`), these placeholders survived the filter and would have been submitted to Galaxy's `fasterq-dump` tool as if they were real run accessions. This directly contradicted this README's claim that "a two-layer filter ensures nothing invalid ever reaches Galaxy." The standalone `python3 galaxy_bridge.py --results file.xlsx` path was unaffected, since it reads the "All Results" sheet, which `save_results()` only ever populates with World 1 rows.
+
+**Impact**: a mixed-world file submitted via `--galaxy` would have attempted to fetch nonsense "accessions" through `fasterq-dump` for every World 2/3/4 row, alongside genuine World 1 runs. Never observed in a live incident — found by code audit, not by a real submission (Galaxy integration is explicitly excluded from beta and not fully verified end-to-end, see `CLAUDE.md`).
+
+**Fix**: Replaced the exact-string filter with a pattern-based one — excludes any value starting with `"N/A"`, equal to `"NOT_FOUND"`, or empty.
+
+**Verified**: New regression test `tests/test_galaxy_bridge.py` — a DataFrame with `["SRR123", "N/A (sequence record, not a run)", "NOT_FOUND"]` returns exactly `["SRR123"]`.
+
+---
+
+## K-021: Root `requirements.txt` was missing `requests` and `openpyxl` — a fresh CLI install failed immediately
+
+**Status**: Fixed 2026-07-06 (found via independent repo audit — see `Fable Suggested.md`, finding P4).
+
+**Description**: Root `requirements.txt` listed only `pandas` and `bioblend`. `ena_pipeline.py` imports `requests` at module top level and writes Excel via the `openpyxl` engine (`save_results()`) — neither dependency was declared. A clean `pip install -r requirements.txt` followed by running the CLI raised `ModuleNotFoundError: requests` immediately, even though the README's separate manual install line (`pip install requests pandas openpyxl pymupdf`) masked this if followed instead. `nucleva/requirements.txt` was already complete and unaffected.
+
+**Impact**: anyone installing strictly from the manifest could not run the CLI at all.
+
+**Fix**: Added `requests>=2.31` and `openpyxl>=3.1` to root `requirements.txt`.
+
+**Verified**: In a fresh venv, `pip install -r requirements.txt` succeeds, then `import requests, openpyxl, pandas, bioblend` and `import ena_pipeline` all succeed (previously the last two failed).
+
+---
+
+## K-022: Trial limit was bypassable via unlimited self-serve account creation
+
+**Status**: Partially fixed 2026-07-06 — the unlimited-accounts angle is closed; the underlying dev-mode token exposure below is a separate, still-open follow-up (found via independent repo audit — see `Fable Suggested.md`, finding P1).
+
+**Description**: Two compounding issues. (1) `POST /auth/signup` returned the real email-verification token directly in the JSON response body (`verification_link`), not just printed server-side — any client could self-verify immediately with no access to an inbox at all. (2) `SignupRequest.email` (pydantic `EmailStr`) validates only *format*, not deliverability or uniqueness of a real inbox — so `x+1@…`, `x+2@…`, etc. are each a distinct `User` row, each seeded with its own 5-run `trial_run_limit`. Combined, the "5 free trial runs" limit (see D-007, D-019) was actually unlimited: sign up, self-verify using the token returned in the same response, use 5 runs, repeat with a new address.
+
+**Impact**: unbounded free usage of external API calls (ENA/NCBI/DDBJ/UniProt) per unique visitor, undermining the entire purpose of the trial limit.
+
+**Fix (this pass)**: Added a config-driven invite-code gate to signup — see `DECISIONS.md` D-023 for full reasoning. Bounds account creation to people holding a valid, single-use invite code, which is the right shape for a beta where testers are hand-invited (`PHASE1_BRIEF.md`, "Launching to real testers").
+
+**Not yet fixed — deliberately deferred as a separate follow-up**: signup still returns the verification token in the response body, and there's no `DEV_MODE` flag distinguishing local development from a real deployment. If the invite gate is ever left unconfigured (empty `invite_codes`) in a real deployment, the original unlimited-accounts bypass returns in full. Must be closed before signup is ever opened beyond invited testers.
+
+**Verified**: `nucleva/tests/test_invite_gate.py` — 5 tests covering gate-off (existing behavior unchanged), a valid code (201), a missing code (403), a wrong code (403), and single-use enforcement (a second signup reusing the same code → 400). Full existing `nucleva/tests/test_auth.py` suite (10 tests) still passes unchanged, confirming the gate is inactive by default.
+
+---
+
+## K-023: Upload filename path traversal — an authenticated user could write a file outside `uploads/`
+
+**Status**: Fixed 2026-07-06 (found via independent repo audit — see `Fable Suggested.md`, finding P2).
+
+**Description**: `POST /jobs/submit` built the stored file path directly from the client-supplied `file.filename` (`UPLOADS_DIR / f"{token}_{file.filename}"`). Starlette does not strip path components from the multipart filename, so a name like `../../../../tmp/evil.txt` traversed out of `uploads/` — the random hex-token prefix only lands on the first path segment; later `..` segments still walk up from there. The extension whitelist didn't help, since it only checks the string's suffix, which a traversal payload can still end in a whitelisted extension. Reproduced directly: this exact path join resolved to a location outside `nucleva/uploads/`. This directly contradicted this README's "File uploads: extension whitelist + filename sanitization" claim — no sanitization existed.
+
+**Impact**: an authenticated user (trivial to become one before K-022's partial fix, and still possible if the invite gate is left unconfigured) could write an arbitrary file with a whitelisted extension to any directory the server process can write to.
+
+**Fix**: The filename is now reduced to a bare basename (`Path(...).name`, which drops directory components) with leading dots stripped, before it is used to build the stored path; the extension whitelist checks this sanitized name. Added a defense-in-depth check that rejects the write if the resolved path doesn't land directly under `UPLOADS_DIR`.
+
+**Verified**: `nucleva/tests/test_jobs.py::test_submit_filename_path_traversal_blocked` — uploads with filename `../../../../tmp/evil.txt`, asserts the stored file lands inside `uploads/` (basenamed to `*_evil.txt`) and that no `evil.txt` exists anywhere outside `uploads/`.
+
+---
+
 ## Cross-References
-- [`../DECISIONS.md`](../DECISIONS.md) — decisions that produced several of these issues (D-008, D-011, D-013, D-014, D-017, D-018, D-019, D-021, D-022, and the open Study/BioProject-scale question referenced by K-019)
+- [`../DECISIONS.md`](../DECISIONS.md) — decisions that produced several of these issues (D-008, D-011, D-013, D-014, D-017, D-018, D-019, D-021, D-022, D-023, and the open Study/BioProject-scale question referenced by K-019)
 - [`../PROJECT_HISTORY.md`](../PROJECT_HISTORY.md) — full narrative context
-- [`SECURITY.md`](SECURITY.md) — full detail on the security-related issues above (K-002, K-003, K-010)
+- [`SECURITY.md`](SECURITY.md) — full detail on the security-related issues above (K-002, K-003, K-010, K-022, K-023)
+- [`../Fable Suggested.md`](../Fable%20Suggested.md) — the independent repo audit that found K-020 through K-023

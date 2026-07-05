@@ -55,6 +55,8 @@ This pattern exists specifically because of the explicit, stated intent to poten
 
 **Open question**: No production email-sending service has been chosen or configured yet — this needs to be decided before any real deployment, not left on the development-mode console-printing fallback.
 
+**2026-07-06 finding and partial fix**: an independent repo audit (`Fable Suggested.md`, finding P1) confirmed the dev-mode fallback described above was, in practice, always active — `POST /auth/signup` returned the verification token directly in its JSON response body, not just to the console, so any client could self-verify with no inbox access at all. Combined with email-format-only validation (no real-inbox check), this meant the 5-run trial limit was actually unlimited: create an account, self-verify with the token in the same response, use 5 runs, repeat with a new address. Fixed **for the beta specifically** by adding a config-driven invite-code gate on signup (`config.INVITE_CODES`, off by default, single-use enforced via a unique `User.invite_code` column) — see `KNOWN_ISSUES.md` K-022 and `DECISIONS.md` D-023. This bounds account creation to hand-invited testers, which matches the beta's actual shape. **Still open**: signup still returns the token in the response body, and there is no `DEV_MODE` flag — if the invite gate is ever left unconfigured in a real deployment, the original bypass returns in full. Must be closed (per the "must never be enabled in any real deployment" warning above) before signup is ever opened beyond invited testers.
+
 ---
 
 ## API Security
@@ -62,6 +64,7 @@ This pattern exists specifically because of the explicit, stated intent to poten
 - **Outbound APIs only, currently.** The pipeline only ever makes outbound requests to external databases (ENA, NCBI, DDBJ, UniProt, Ensembl) and to a user's own Galaxy server — it does not expose any inbound API surface of its own yet, since no server exists.
 - **NCBI rate-limit handling**: the pipeline respects NCBI's documented rate limits (a small worker pool for Entrez requests, with a higher limit available only when a valid API key is supplied) — this is a basic form of good API citizenship, not a security control per se, but worth noting since exceeding documented rate limits can result in temporary IP-level blocking.
 - **No inbound authentication exists yet** for any future Phase 3 API endpoints, since `main.py` (the actual server) has not been built. When it is built, every endpoint that touches user-specific data (job history, results, account details) must enforce that the authenticated user can only access their own records — this is the row-level access control described in D-005 and must be enforced at the database-query level, not just hidden in the UI.
+- **2026-07-06 finding and fix — upload filename path traversal**: an independent repo audit (`Fable Suggested.md`, finding P2) found and reproduced that `POST /jobs/submit` built the stored upload path directly from the client-supplied `file.filename`, which Starlette does not sanitize. A filename like `../../../../tmp/evil.txt` escaped the intended `uploads/` directory while still passing the extension whitelist, letting an authenticated user write an arbitrary file to any directory the server process can write to. Fixed by reducing the filename to a bare basename before it touches the filesystem, plus a defense-in-depth check that the resolved path stays under `UPLOADS_DIR`. See `KNOWN_ISSUES.md` K-023.
 
 ---
 
@@ -103,11 +106,13 @@ The project's privacy architecture (see D-005 and D-006 in `DECISIONS.md` for fu
 - ~~Implement the NCBI-key relocation described above~~ — **Done**, confirmed 2026-07-05: `NCBI_API_KEY` now loads from `config.json` (gitignored, never committed) rather than being hardcoded in `ena_pipeline.py`. See `docs/KNOWN_ISSUES.md` K-002. **Still outstanding**: confirming the originally-exposed key value was actually rotated on the NCBI account itself — moving it out of the file doesn't undo prior exposure, and that's a human account action, not something visible from the code.
 - Rotate the previously-shared Galaxy API key.
 - Add a `.gitignore` (or equivalent) the moment any version-control system is introduced for this project, covering `config.json` and any other future secret-bearing file.
-- Before any real Phase 3 deployment: replace the development-mode console-printed verification-link fallback with a real, properly-configured email-sending service, and ensure that fallback path cannot be accidentally left active in a production environment.
+- Before any real Phase 3 deployment: replace the development-mode console-printed verification-link fallback with a real, properly-configured email-sending service, and ensure that fallback path cannot be accidentally left active in a production environment. **Partially addressed** 2026-07-06 via a config-driven invite-code gate on signup (bounds the beta's actual exposure) — the underlying token-in-response-body issue and the missing `DEV_MODE` flag remain open. See `docs/KNOWN_ISSUES.md` K-022, `DECISIONS.md` D-023.
 - Before any real Phase 3 deployment: formally design and test the row-level access control described in D-005 (every database query for user-specific data must be scoped to the authenticated user's own ID) rather than relying on it being "obviously correct" by inspection alone.
 - Consider environment-variable-based secrets management (rather than a checked-in config file of any kind, even a gitignored one) once real hosting infrastructure is introduced, as a stronger long-term pattern than the current file-based approach.
+- ~~Sanitize uploaded filenames before using them to build a filesystem path~~ — **Done** 2026-07-06: fixed a real, reproduced path-traversal vulnerability in `POST /jobs/submit`. See `docs/KNOWN_ISSUES.md` K-023.
 
 ## Cross-References
-- [`../DECISIONS.md`](../DECISIONS.md) — D-005 (privacy architecture), D-006 (geolocation), D-007 (auth model), D-008 (secrets separation)
-- [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) — K-002, K-003, K-010 for the specific current security gaps referenced above
+- [`../DECISIONS.md`](../DECISIONS.md) — D-005 (privacy architecture), D-006 (geolocation), D-007 (auth model), D-008 (secrets separation), D-023 (invite-code gate)
+- [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) — K-002, K-003, K-010, K-022, K-023 for the specific current security gaps referenced above
 - [`../PROJECT_HISTORY.md`](../PROJECT_HISTORY.md) — full narrative context for the privacy architecture discussion
+- [`../Fable Suggested.md`](../Fable%20Suggested.md) — the independent repo audit that found the 2026-07-06 issues above (P1, P2)

@@ -8,6 +8,14 @@ This project follows the spirit of [Semantic Versioning](https://semver.org/): `
 
 ## [Unreleased]
 
+### Fixed / Added — 2026-07-06 (independent repo audit — security & dependency fixes)
+An independent, read-only audit of the full repository (`Fable Suggested.md`) found and this pass fixed four issues, in dependency order (each verified with a passing regression test before commit):
+
+- **Root `requirements.txt` missing `requests`/`openpyxl`** — a clean `pip install -r requirements.txt` followed by running the CLI raised `ModuleNotFoundError: requests` immediately. Added both packages. See `docs/KNOWN_ISSUES.md` K-021.
+- **Trial limit bypassable via unlimited self-serve accounts** — `POST /auth/signup` returned its own verification token in the response body (self-verify with no inbox), and email-format validation doesn't bound distinct real users, so anyone could create unlimited 5-run accounts. Added a config-driven invite-code gate (`config.INVITE_CODES`, off by default, single-use enforced via a unique `User.invite_code` column) to bound account creation to hand-invited beta testers. The token-in-response-body issue itself remains a separate, still-open follow-up. See `docs/KNOWN_ISSUES.md` K-022, `DECISIONS.md` D-023.
+- **Upload filename path traversal** — `POST /jobs/submit` built the stored file path directly from the client-supplied filename, which Starlette does not sanitize; a name like `../../../../tmp/evil.txt` escaped `uploads/` while still passing the extension whitelist. Filenames are now reduced to a bare basename before touching the filesystem, plus a defense-in-depth check that the resolved path stays under `UPLOADS_DIR`. See `docs/KNOWN_ISSUES.md` K-023.
+- **Galaxy submission leaked World 2/3/4 placeholders** — `galaxy_bridge.py::get_run_accessions()` filtered only the exact strings `"NOT_FOUND"`/`"N/A"`/`""`, so World 2/3/4 rows' placeholder `run_accession` values (e.g. `"N/A (sequence record, not a run)"`) survived and would have been submitted to Galaxy's `fasterq-dump` tool on the integrated `--galaxy` path. Replaced with a pattern-based filter. See `docs/KNOWN_ISSUES.md` K-020.
+
 ### Fixed — 2026-07-05 (Phase 1, Task 2 — accession classification coverage testing)
 Before starting the broader messy-real-file stress test, ran a targeted
 27-accession coverage file (one example per documented category: SRA
