@@ -209,8 +209,9 @@ ACCESSION_PATTERN = re.compile(
     r'(SAM[NED]\d+|ERS\d+|SRS\d+|DRS\d+|'
     r'ERX\d+|SRX\d+|DRX\d+|'
     r'ERR\d+|SRR\d+|DRR\d+|'
+    r'ERP\d+|SRP\d+|DRP\d+|'
     r'PRJ[NED][AB]?\d+|'
-    r'(?:NC|NG|NM|NR|NP|XM|XP|XR|NZ|NW|NT|WP|YP|AP)_[A-Z0-9]+\.?\d*|'
+    r'(?:AC|NC|NG|NM|NR|NP|XM|XP|XR|NZ|NW|NT|WP|YP|AP)_[A-Z0-9]+\.?\d*|'
     r'GC[FA]_\d{9}\.?\d*|'
     r'[A-Z]{4,6}\d{8,}\.?\d*|'
     r'[A-Z]{1,2}\d{5,8}\.\d+|'
@@ -230,9 +231,10 @@ def classify_accession(accession: str) -> str:
     """
     Classifies any accession into its world/type.
     Returns one of:
-      'sra_sample', 'sra_run', 'sra_experiment', 'bioproject',  (World 1)
+      'sra_sample', 'sra_run', 'sra_experiment', 'sra_study', 'bioproject',  (World 1)
       'refseq', 'assembly', 'genbank_nucleotide', 'wgs',         (World 2)
       'uniprot_protein',                                         (World 3)
+      'refseq_protein',                                          (World 4)
       'unknown'
 
     Order matters — checked from most specific/unambiguous to least,
@@ -249,13 +251,23 @@ def classify_accession(accession: str) -> str:
         return 'sra_experiment'
     if re.match(r'^(ERR|SRR|DRR)\d+', acc):
         return 'sra_run'
+    if re.match(r'^(ERP|SRP|DRP)\d+', acc):
+        return 'sra_study'
     if re.match(r'^PRJ[NED][AB]?\d+', acc):
         return 'bioproject'
 
     # World 2 checks — order matters (most specific first)
     if re.match(r'^GC[FA]_\d{9}', acc):
         return 'assembly'
-    if re.match(r'^(NC|NG|NM|NR|NP|XM|XP|XR|NZ|NW|NT|WP|YP|AP)_', acc):
+    # World 4 — RefSeq PROTEIN prefixes. These live in NCBI's db=protein, not
+    # db=nuccore, and must be checked before the nucleotide RefSeq prefixes
+    # below — previously lumped in with them as one 'refseq' type, silently
+    # misrouting every one of these to the wrong Entrez database and always
+    # returning NOT_FOUND regardless of whether the accession is real. See
+    # docs/KNOWN_ISSUES.md.
+    if re.match(r'^(NP|XP|YP|WP|AP)_', acc):
+        return 'refseq_protein'
+    if re.match(r'^(AC|NC|NG|NM|NR|NT|NW|NZ|XM|XR)_', acc):
         return 'refseq'
     if re.match(r'^[A-Z]{4,6}\d{8,}', acc):
         return 'wgs'
@@ -273,9 +285,10 @@ def classify_accession(accession: str) -> str:
 
 
 # Which world does a classification belong to?
-WORLD_1_TYPES = {'sra_sample', 'sra_run', 'sra_experiment', 'bioproject'}
+WORLD_1_TYPES = {'sra_sample', 'sra_run', 'sra_experiment', 'sra_study', 'bioproject'}
 WORLD_2_TYPES = {'refseq', 'assembly', 'genbank_nucleotide', 'wgs'}
 WORLD_3_TYPES = {'uniprot_protein'}
+WORLD_4_TYPES = {'refseq_protein'}
 
 # Species column name detection (case-insensitive)
 SPECIES_COL_NAMES = {
@@ -857,6 +870,275 @@ def fetch_one_world2(accession: str, expected_species: dict) -> dict:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# WORLD 4 — NCBI ENTREZ PROTEIN QUERY (RefSeq protein: NP_/XP_/YP_/WP_/AP_)
+# ─────────────────────────────────────────────────────────────────────────────
+# These accessions live in NCBI's db=protein, a completely separate Entrez
+# database from World 2's db=nuccore. Previously misclassified as plain
+# 'refseq' (World 2) and routed through fetch_one_world2(), which always
+# queries db=nuccore — every one of these accessions silently came back
+# NOT_FOUND regardless of whether the accession was real. See
+# docs/KNOWN_ISSUES.md.
+
+def query_entrez_protein(accession: str, session: requests.Session) -> dict | None:
+    """
+    Queries NCBI Entrez db=protein for a RefSeq PROTEIN accession. Same
+    shape as query_entrez_nucleotide(), just a different Entrez database.
+    Returns sequence metadata + FASTA. Returns None if not found.
+    """
+    try:
+        r = session.get(
+            f"{ENTREZ_BASE}/esummary.fcgi",
+            params={"db": "protein", "id": accession, "retmode": "json",
+                    **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})},
+            timeout=REQUEST_TIMEOUT
+        )
+        r.raise_for_status()
+        data = r.json()
+        result_block = data.get("result", {})
+        uids = result_block.get("uids", [])
+        if not uids:
+            return None
+
+        summary = result_block.get(uids[0], {})
+
+        organism    = summary.get("organism", "N/A")
+        title       = summary.get("title", "N/A")
+        seq_length  = summary.get("slen", "N/A")
+        mol_type    = summary.get("moltype", "N/A")
+        create_date = summary.get("createdate", "N/A")
+        tax_id      = summary.get("taxid", "N/A")
+
+        r2 = session.get(
+            f"{ENTREZ_BASE}/efetch.fcgi",
+            params={"db": "protein", "id": accession,
+                    "rettype": "fasta", "retmode": "text",
+                    **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})},
+            timeout=REQUEST_TIMEOUT
+        )
+        r2.raise_for_status()
+        fasta_text = r2.text.strip()
+
+        return {
+            "accession":        accession,
+            "scientific_name":  organism,
+            "tax_id":           tax_id,
+            "title":            title,
+            "sequence_length":  seq_length,
+            "molecule_type":    mol_type,
+            "submission_date":  create_date,
+            "fasta_sequence":   fasta_text,
+            "record_type":      classify_accession(accession),
+        }
+
+    except Exception:
+        return None
+
+
+def fetch_one_refseq_protein(accession: str, expected_species: dict) -> dict:
+    """
+    Fetches a single World 4 (RefSeq protein) accession via NCBI Entrez
+    db=protein. Returns a result row in the same shape as World 2/3 results,
+    so all three can live in the same "Sequence Records" output.
+    """
+    expected_sp = expected_species.get(accession, "")
+    session = requests.Session()
+
+    record = None
+    for attempt in range(MAX_RETRIES):
+        entrez_rate_limiter.acquire()
+        record = query_entrez_protein(accession, session)
+        if record:
+            break
+        if attempt < MAX_RETRIES - 1:
+            wait = RETRY_DELAY * (attempt + 1)  # 2s, 4s, 6s
+            time.sleep(wait)
+
+    if not record:
+        return {
+            "sample_accession":     accession,
+            "run_accession":        "NOT_FOUND",
+            "experiment_accession": "N/A",
+            "species_in_db":        "N/A",
+            "tax_id":               "N/A",
+            "expected_species":     expected_sp or "Not provided",
+            "species_match":        "N/A",
+            "source_database":      "Not found in NCBI Protein",
+            "library_strategy":     "N/A",
+            "library_layout":       "N/A",
+            "instrument_platform":  "N/A",
+            "instrument_model":     "N/A",
+            "fastq_ftp":            "N/A",
+            "status":               "NOT_FOUND",
+            "record_type":          classify_accession(accession),
+            "sequence_length":      "N/A",
+            "molecule_type":        "N/A",
+            "fasta_preview":        "N/A",
+        }
+
+    fetched_sp = record.get("scientific_name", "N/A") or "N/A"
+    if expected_sp:
+        match = species_match(fetched_sp, expected_sp)
+        match_label = "✓ Match" if match else "✗ MISMATCH"
+    else:
+        match_label = "Not verified (no expected species)"
+
+    fasta_full = record.get("fasta_sequence", "")
+    fasta_preview = (fasta_full[:200] + "...") if len(fasta_full) > 200 else fasta_full
+
+    return {
+        "sample_accession":     accession,
+        "run_accession":        "N/A (sequence record, not a run)",
+        "experiment_accession": "N/A",
+        "species_in_db":        fetched_sp,
+        "tax_id":               record.get("tax_id", "N/A"),
+        "expected_species":     expected_sp or "Not provided",
+        "species_match":        match_label,
+        "source_database":      "NCBI Protein (Entrez)",
+        "library_strategy":     "N/A",
+        "library_layout":       "N/A",
+        "instrument_platform":  "N/A",
+        "instrument_model":     "N/A",
+        "fastq_ftp":            "N/A",
+        "status":               "OK",
+        "record_type":          record.get("record_type", "unknown"),
+        "sequence_length":      record.get("sequence_length", "N/A"),
+        "molecule_type":        record.get("molecule_type", "N/A"),
+        "fasta_preview":        fasta_preview,
+        "_fasta_full":          fasta_full,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ASSEMBLY — NCBI db=assembly QUERY (GCA_/GCF_) — metadata only, no download
+# ─────────────────────────────────────────────────────────────────────────────
+# Assembly accessions do NOT have a single fetchable FASTA sequence via
+# Entrez — confirmed live: efetch explicitly rejects db=assembly with
+# rettype=fasta ("Database: assembly - is not supported for rettype=fasta").
+# A real assembly is a whole genome package (multi-hundred-MB to multi-GB),
+# not one sequence record, and this project's own established rule (see
+# CLAUDE.md Performance Expectations) is to never bulk-download full genomes
+# to the user's local machine. So this deliberately returns metadata +
+# species verification + the official FTP path only, never sequence content.
+# Previously these accessions were misrouted through fetch_one_world2()
+# (db=nuccore), which cannot resolve an assembly accession at all and always
+# returned NOT_FOUND for even a genuinely valid assembly. See
+# docs/KNOWN_ISSUES.md.
+
+def query_entrez_assembly(accession: str, session: requests.Session) -> dict | None:
+    """
+    Queries NCBI Entrez db=assembly for genome assembly metadata (organism,
+    assembly name/status, FTP path). Returns None if not found.
+    """
+    try:
+        r = session.get(
+            f"{ENTREZ_BASE}/esearch.fcgi",
+            params={"db": "assembly", "term": accession, "retmode": "json"},
+            timeout=REQUEST_TIMEOUT
+        )
+        r.raise_for_status()
+        ids = r.json().get("esearchresult", {}).get("idlist", [])
+        if not ids:
+            return None
+
+        r2 = session.get(
+            f"{ENTREZ_BASE}/esummary.fcgi",
+            params={"db": "assembly", "id": ids[0], "retmode": "json"},
+            timeout=REQUEST_TIMEOUT
+        )
+        r2.raise_for_status()
+        result_block = r2.json().get("result", {})
+        summary = result_block.get(ids[0], {})
+        if not summary:
+            return None
+
+        return {
+            "accession":        accession,
+            "scientific_name":  summary.get("organism", "N/A"),
+            "tax_id":           summary.get("speciestaxid", "N/A"),
+            "assembly_name":    summary.get("assemblyname", "N/A"),
+            "assembly_status":  summary.get("assemblystatus", "N/A"),
+            "ftp_path":         (summary.get("ftppath_refseq")
+                                  or summary.get("ftppath_genbank") or "N/A"),
+        }
+
+    except Exception:
+        return None
+
+
+def fetch_one_assembly(accession: str, expected_species: dict) -> dict:
+    """
+    Fetches metadata (not sequence content) for a genome ASSEMBLY accession
+    via NCBI db=assembly. Returns a result row in the same shape as other
+    World 2/3/4 results, minus "_fasta_full" — deliberately absent, not
+    empty, so it's naturally excluded from FASTA output (see
+    write_fasta_file()'s caller in save_results()).
+    """
+    expected_sp = expected_species.get(accession, "")
+    session = requests.Session()
+
+    record = None
+    for attempt in range(MAX_RETRIES):
+        record = query_entrez_assembly(accession, session)
+        if record:
+            break
+        if attempt < MAX_RETRIES - 1:
+            time.sleep(RETRY_DELAY * (attempt + 1))
+
+    if not record:
+        return {
+            "sample_accession":     accession,
+            "run_accession":        "NOT_FOUND",
+            "experiment_accession": "N/A",
+            "species_in_db":        "N/A",
+            "tax_id":               "N/A",
+            "expected_species":     expected_sp or "Not provided",
+            "species_match":        "N/A",
+            "source_database":      "Not found in NCBI Assembly",
+            "library_strategy":     "N/A",
+            "library_layout":       "N/A",
+            "instrument_platform":  "N/A",
+            "instrument_model":     "N/A",
+            "fastq_ftp":            "N/A",
+            "status":               "NOT_FOUND",
+            "record_type":          classify_accession(accession),
+            "sequence_length":      "N/A",
+            "molecule_type":        "N/A",
+            "fasta_preview":        "N/A",
+            "ftp_path":             "N/A",
+        }
+
+    fetched_sp = record.get("scientific_name", "N/A") or "N/A"
+    if expected_sp:
+        match = species_match(fetched_sp, expected_sp)
+        match_label = "✓ Match" if match else "✗ MISMATCH"
+    else:
+        match_label = "Not verified (no expected species)"
+
+    return {
+        "sample_accession":     accession,
+        "run_accession":        "N/A (genome assembly, not a run)",
+        "experiment_accession": "N/A",
+        "species_in_db":        fetched_sp,
+        "tax_id":               record.get("tax_id", "N/A"),
+        "expected_species":     expected_sp or "Not provided",
+        "species_match":        match_label,
+        "source_database":      "NCBI Assembly (Entrez)",
+        "library_strategy":     "N/A",
+        "library_layout":       "N/A",
+        "instrument_platform":  "N/A",
+        "instrument_model":     "N/A",
+        "fastq_ftp":            "N/A",
+        "status":               "OK",
+        "record_type":          "assembly",
+        "sequence_length":      "N/A (whole-genome assembly, not a single sequence)",
+        "molecule_type":        record.get("assembly_status", "N/A"),
+        "fasta_preview":        "N/A — genome assembly; see ftp_path",
+        "ftp_path":             record.get("ftp_path", "N/A"),
+        # No "_fasta_full" key — deliberately absent, not "": see docstring.
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # WORLD 3 — UNIPROT QUERY (protein accessions — separate database, not NCBI)
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -1100,18 +1382,30 @@ def save_checkpoint(done: dict, input_file: str = ""):
 def fetch_one_routed(accession: str, expected_species: dict, session: requests.Session):
     """
     Routes an accession to the correct pipeline based on its classification:
-      World 1 (SRA/BioSample/BioProject)        → fetch_one (ENA → NCBI → DDBJ)
-      World 2 (RefSeq/GenBank/Assembly/WGS)      → fetch_one_world2 (NCBI Entrez)
+      World 1 (SRA/BioSample/BioProject/Study)   → fetch_one (ENA → NCBI → DDBJ)
+      Assembly (GCA_/GCF_)                       → fetch_one_assembly (NCBI Entrez, metadata only)
+      World 2 (RefSeq nucleotide/GenBank/WGS)     → fetch_one_world2 (NCBI Entrez, db=nuccore)
       World 3 (UniProt protein)                  → fetch_one_world3 (UniProt REST)
+      World 4 (RefSeq protein)                   → fetch_one_refseq_protein (NCBI Entrez, db=protein)
+
+    Assembly is checked ahead of the generic WORLD_2_TYPES branch even
+    though 'assembly' is still a member of that set (kept there so it's
+    still counted/grouped as a World 2 category everywhere else) — it needs
+    a different fetch function, not just a different database parameter,
+    since it has no single fetchable sequence (see fetch_one_assembly()).
     """
     record_type = classify_accession(accession)
 
     if record_type in WORLD_1_TYPES:
         return fetch_one(accession, expected_species, session)
+    elif record_type == 'assembly':
+        return [fetch_one_assembly(accession, expected_species)]
     elif record_type in WORLD_2_TYPES:
         return [fetch_one_world2(accession, expected_species)]
     elif record_type in WORLD_3_TYPES:
         return [fetch_one_world3(accession, expected_species)]
+    elif record_type in WORLD_4_TYPES:
+        return [fetch_one_refseq_protein(accession, expected_species)]
     else:
         # Unknown format — try World 1 first (most common), it will
         # mark as NOT_FOUND if it genuinely doesn't match anything
@@ -1130,6 +1424,7 @@ def fetch_all(accessions: list, expected_species: dict,
     world1_accs = [a for a, t in classified.items() if t in WORLD_1_TYPES]
     world2_accs = [a for a, t in classified.items() if t in WORLD_2_TYPES]
     world3_accs = [a for a, t in classified.items() if t in WORLD_3_TYPES]
+    world4_accs = [a for a, t in classified.items() if t in WORLD_4_TYPES]
     unknown_accs = [a for a, t in classified.items() if t == 'unknown']
 
     p(f"\n[2/3] Fetching accessions — mixed-type detection active...")
@@ -1143,10 +1438,13 @@ def fetch_all(accessions: list, expected_species: dict,
             type_counts[t] = type_counts.get(t, 0) + 1
         breakdown = ", ".join(f"{v} {k}" for k, v in type_counts.items())
         p(f"      ✓ {len(world2_accs)} sequence-record accessions "
-          f"({breakdown}) → NCBI Entrez → FASTA")
+          f"({breakdown}) → NCBI Entrez → FASTA/metadata")
     if world3_accs:
         p(f"      ✓ {len(world3_accs)} protein accessions "
           f"(UniProt) → UniProt REST → FASTA")
+    if world4_accs:
+        p(f"      ✓ {len(world4_accs)} RefSeq protein accessions "
+          f"(NP/XP/YP/WP/AP) → NCBI Entrez (protein) → FASTA")
     if unknown_accs:
         p(f"      ⚠  {len(unknown_accs)} accessions of unrecognised "
           f"format — will attempt SRA lookup as fallback")
@@ -1249,9 +1547,12 @@ def format_fasta_record(raw_fasta: str, width: int = FASTA_WRAP_WIDTH) -> str:
         terminating newline).
 
     Handles input containing one *or more* records. Returns "" for empty /
-    "N/A" input so the writer can skip it.
+    "N/A" / missing input so the writer can skip it — including a pandas
+    NaN float, which is what a row lacking the "_fasta_full" key becomes
+    once merged into a DataFrame alongside rows that do have it (e.g. an
+    assembly row next to a RefSeq protein row — see fetch_one_assembly()).
     """
-    if not raw_fasta or raw_fasta == "N/A":
+    if not isinstance(raw_fasta, str) or not raw_fasta or raw_fasta == "N/A":
         return ""
 
     # Parse into (header, concatenated-sequence) pairs, discarding the source's
@@ -1318,7 +1619,7 @@ def save_results(df: pd.DataFrame, output_path: str, has_species: bool):
     # Split into World 1 (sequencing runs) and World 2+3 (sequence/protein records)
     has_record_type = "record_type" in df.columns
     if has_record_type:
-        record_world_mask = df["record_type"].isin(WORLD_2_TYPES | WORLD_3_TYPES)
+        record_world_mask = df["record_type"].isin(WORLD_2_TYPES | WORLD_3_TYPES | WORLD_4_TYPES)
         world1_df   = df[~record_world_mask].copy()
         world2_df   = df[record_world_mask].copy()
     else:
@@ -1348,13 +1649,13 @@ def save_results(df: pd.DataFrame, output_path: str, has_species: bool):
         if not world1_df.empty:
             world1_df[col_order].to_excel(writer, sheet_name="All Results", index=False)
 
-        # ── Sheet 1b: Sequence Records (World 2 — GenBank/RefSeq/Assembly) ─
+        # ── Sheet 1b: Sequence Records (World 2/3/4 — GenBank/RefSeq/Assembly/UniProt) ─
         if not world2_df.empty:
             seq_col_order = [
                 "sample_accession", "record_type", "species_in_db",
                 "expected_species", "species_match", "tax_id",
                 "sequence_length", "molecule_type", "source_database",
-                "fasta_preview", "status"
+                "fasta_preview", "ftp_path", "status"
             ]
             seq_col_order = [c for c in seq_col_order if c in world2_df.columns]
             world2_df[seq_col_order].to_excel(
@@ -1450,14 +1751,15 @@ def save_results(df: pd.DataFrame, output_path: str, has_species: bool):
             all_notfound[keep_cols].to_excel(
                 writer, sheet_name="Not Found ❌", index=False)
 
-    # ── Write FASTA file for World 2 sequence records ────────────────────
+    # ── Write FASTA file for World 2/3/4 sequence records ────────────────
     fasta_path = None
+    fasta_written = 0
     if not ok_world2.empty and "_fasta_full" in ok_world2.columns:
         fasta_path = str(Path(output_path).with_suffix("")) + "_sequences.fasta"
         # Use the shared writer so records are back-to-back with no blank line
         # separators (previously wrote "seq + '\n\n'", producing exactly one
         # blank line per record — see PHASE0_BRIEF Task 0).
-        write_fasta_file(
+        fasta_written = write_fasta_file(
             (row.get("_fasta_full", "") for _, row in ok_world2.iterrows()),
             fasta_path,
         )
@@ -1468,7 +1770,7 @@ def save_results(df: pd.DataFrame, output_path: str, has_species: bool):
     if not world1_df.empty:
         print(f"    📋 All Results       — sequencing-run accessions, full details")
     if not world2_df.empty:
-        print(f"    🧬 Sequence Records  — GenBank/RefSeq/Assembly accessions")
+        print(f"    🧬 Sequence Records  — GenBank/RefSeq/RefSeq protein/Assembly/UniProt accessions")
     print(f"    📊 Summary           — counts by database, type & species match")
     if not ok_df.empty:
         print(f"    🚀 For Galaxy        — clean run accessions ready for Galaxy")
@@ -1481,7 +1783,7 @@ def save_results(df: pd.DataFrame, output_path: str, has_species: bool):
               f"{all_notfound['sample_accession'].nunique()} accessions not found")
     if fasta_path:
         print(f"  ✓ FASTA sequences saved to: {Path(fasta_path).name}")
-        print(f"    ({len(ok_world2)} sequences written)")
+        print(f"    ({fasta_written} sequences written)")
 
 
 

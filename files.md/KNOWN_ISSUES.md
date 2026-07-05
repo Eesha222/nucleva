@@ -208,6 +208,40 @@ This document tracks every known bug, limitation, open question, and potential r
 
 ---
 
+## K-017: Four accession formats were invisible to `ACCESSION_PATTERN`/`classify_accession()` entirely — silently dropped, not even classified "unknown"
+
+**Status**: Fixed 2026-07-05 (Phase 1, Task 2, coverage testing — "Fix 1").
+
+**Description**: A 27-accession coverage-test file (`coverage_test_accessions.xlsx`, one example per documented category) submitted through the real running web app came back with only 26 accessions in the job — `SRP000032` (an SRA Study accession) had vanished before `classify_accession()` ever ran, because `ACCESSION_PATTERN` (the regex used to detect the accession column and extract values during file reading) had no alternative for `SRP`/`ERP`/`DRP`, only `PRJ[NED][AB]?\d+` for BioProject. A systematic pass testing every category `classify_accession()`'s own regex branches claim to support, plus documented sibling formats from the same database families, against the real `ACCESSION_PATTERN` object found one more gap of the identical shape: `AC_` (RefSeq genomic, alternate/haplotype assembly — e.g. `AC_000001`, confirmed live to resolve via NCBI Entrez right now) was missing from the RefSeq prefix list in both `ACCESSION_PATTERN` and `classify_accession()`.
+
+**Impact**: A file containing any of these 4 real, valid accession types would have those rows silently disappear from the job with zero warning to the user — the most dangerous class of bug per `PHASE1_BRIEF.md` Task 2's own stated triage order (silent failures first). Confirmed this wasn't just a classification quirk: `SRP000032`, once recognized, was verified live to expand into 3,273 real run rows via ENA's portal API — the exact same "one accession, many runs" mechanism already used by BioProject accessions, so no fetch-side changes were needed once classification recognized it.
+
+**Fix**: Added `SRP`/`ERP`/`DRP` (new `'sra_study'` type, added to `WORLD_1_TYPES`) and `AC_` (folded into the existing `'refseq'` type) to both `ACCESSION_PATTERN` and `classify_accession()`. `'sra_study'` was given its own type rather than reusing `'bioproject'`, since downstream output reports on the exact `record_type` string and the two are genuinely different accession families.
+
+**Verified**: A 42-case reference table (reconstructed from `classify_accession()`'s own regex branches, since the project's original reference table was pasted into a chat during early development and never saved verbatim in the repo — see `PROJECT_HISTORY.md:526`) now passes 42/42, with zero regressions on the other 38 previously-working categories. Locked in as `tests/test_accession_classification.py`. Live-verified end-to-end: `SRP000032` expanded to 3,273 real ENA run rows through `fetch_one_routed()`; `AC_000001` correctly resolved real data (`Ovine mastadenovirus A`) through the existing nucleotide fetch path.
+
+---
+
+## K-018: RefSeq PROTEIN accessions misrouted to the nucleotide database; genome Assembly accessions never had a working fetch path at all
+
+**Status**: Fixed 2026-07-05 (Phase 1, Task 2, coverage testing — "Fix 2").
+
+**Description**: The same coverage-test file surfaced two distinct routing bugs, both producing silent `NOT_FOUND` results for genuinely valid, resolvable accessions:
+
+1. **RefSeq protein (`NP_`/`XP_`/`YP_`/`WP_`/`AP_`)**: `classify_accession()` lumped these into the same `'refseq'` type as RefSeq *nucleotide* prefixes (`NC_`/`NG_`/`NM_`/etc.), and `'refseq'` was routed exclusively to `fetch_one_world2()`, which always queries NCBI Entrez `db=nuccore`. Protein accessions don't exist in `db=nuccore`. Confirmed live for all 5 prefixes: each resolves correctly and with the expected organism in `db=protein` (e.g. `NP_000537.3` = human p53, `WP_000000001.1` = a real *E. coli* protein) but returns nothing from `db=nuccore`. `AP_` was found to be affected by the same bug during Fix 2 design — it was already in the code's `'refseq'` list and had passed Fix 1's pattern-match test (it matched the pattern fine), but nobody had checked *which* database it actually lives in until this fix.
+2. **Genome assembly (`GCA_`/`GCF_`)**: also routed to `fetch_one_world2()` (`db=nuccore`), which cannot resolve an assembly accession at all — confirmed live that `esummary`/`esearch` against `db=assembly` correctly finds these accessions (e.g. `GCF_000001405.40` = GRCh38.p14, a real, real record), but `efetch` explicitly rejects `rettype=fasta` for `db=assembly` ("Database: assembly - is not supported for rettype=fasta"). An assembly accession has no single fetchable sequence — it's a whole genome package (multi-hundred-MB to multi-GB) — so this was never fixable by pointing at a different database the same way the protein bug was.
+
+**Impact**: Every valid RefSeq protein accession and every valid genome assembly accession a user submitted came back `NOT_FOUND`, indistinguishable from a genuinely nonexistent accession.
+
+**Fix**:
+1. **RefSeq protein** — new World 4 (`record_type = 'refseq_protein'`, new `WORLD_4_TYPES` set), following the project's own pre-documented extensibility convention (`CLAUDE.md`: "If a World 4 is ever added, continue this naming pattern — `fetch_one_world4`"). `query_entrez_protein()`/`fetch_one_refseq_protein()` mirror the existing nucleotide functions exactly, just against `db=protein`. Wired into `fetch_one_routed()` and into `save_results()`'s `record_world_mask` so these rows land in the "Sequence Records" sheet and FASTA output.
+2. **Assembly** — deliberately metadata-only, per this project's own established rule (`CLAUDE.md` Performance Expectations: never bulk-download full genomes to the user's machine). `query_entrez_assembly()`/`fetch_one_assembly()` return organism, species-match, assembly status, and the official FTP path — no sequence content, so it's naturally excluded from FASTA output. Added a new `ftp_path` column to the "Sequence Records" sheet (the only actionable thing to give a user for an assembly row).
+3. **Bug found and fixed while building the assembly fix**: `format_fasta_record()` crashed (`AttributeError: 'float' object has no attribute 'splitlines'`) on a real, reproduced scenario — an assembly row (no `_fasta_full` key) merged into the same DataFrame as a World 2/3/4 row that does have one becomes `NaN` in pandas once the column exists, not an absent key. Fixed by making `format_fasta_record()` reject non-string input the same way it already rejects `"N/A"`. Also fixed a related pre-existing inaccuracy this exposed: the "N sequences written" terminal message was silently reading `len(ok_world2)` (row count) instead of `write_fasta_file()`'s actual return value — harmless before this fix, since every "OK"-status World 2/3 row always had real FASTA content, but wrong now that an assembly row can be "OK" with zero sequence content.
+
+**Verified**: Regression test file updated (5 rows' expected type corrected from `'refseq'` to `'refseq_protein'`); full reference-table + CLI + web-app suites re-run with zero regressions (97 CLI + 35 web app tests passing). The `format_fasta_record()` crash was reproduced with a real mixed DataFrame before being fixed, then re-run to confirm the fix. Live end-to-end through the actual running web app: a real mixed file (`NP_000537.3` + `GCF_000001405.40`) came back `completed`; the real downloaded Excel file's "Sequence Records" sheet showed the correct `ftp_path` for the assembly row and blank for the protein row; the real downloaded FASTA file contained only the protein sequence, with zero attempt to fetch the genome.
+
+---
+
 ## Cross-References
 - [`../DECISIONS.md`](../DECISIONS.md) — decisions that produced several of these issues (D-008, D-011, D-013, D-014, D-017, D-018, D-019)
 - [`../PROJECT_HISTORY.md`](../PROJECT_HISTORY.md) — full narrative context

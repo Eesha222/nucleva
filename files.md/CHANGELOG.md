@@ -8,6 +8,92 @@ This project follows the spirit of [Semantic Versioning](https://semver.org/): `
 
 ## [Unreleased]
 
+### Fixed — 2026-07-05 (Phase 1, Task 2 — accession classification coverage testing)
+Before starting the broader messy-real-file stress test, ran a targeted
+27-accession coverage file (one example per documented category: SRA
+SRR/SRX/SRS/SRP, BioProject/BioSample, genome assemblies, RefSeq
+nucleotide/protein, GenBank nucleotide, UniProt Swiss-Prot/TrEMBL) through
+the actual running web app — not just the CLI — to check classification
+coverage before testing against messy real-world files. Found and fixed four
+distinct bugs, in two sequential, separately-approved fixes.
+
+**Fix 1 — pattern gaps (accessions invisible before classification ever ran):**
+- `SRP`/`ERP`/`DRP` (SRA Study accessions — the sibling of Sample/Experiment/
+  Run/BioProject, all four of which already worked) had no entry at all in
+  `ACCESSION_PATTERN`, the regex used to detect the accession column and
+  extract values during file reading. A file containing `SRP000032` had it
+  silently vanish from the job — 27 accessions in, 26 accessions out, with
+  zero warning. New `'sra_study'` record type added (`WORLD_1_TYPES`), not
+  merged into `'bioproject'`, since downstream output reports on the exact
+  type string. Live-verified: `SRP000032` correctly expanded to 3,273 real
+  ENA run rows once recognized — the identical "one accession, many runs"
+  mechanism BioProject accessions already use, so no fetch-side changes were
+  needed.
+- `AC_` (RefSeq genomic, alternate/haplotype assembly) was missing from the
+  RefSeq prefix list in both `ACCESSION_PATTERN` and `classify_accession()`
+  — found by diffing the code's 13-prefix list against NCBI's actual current
+  RefSeq prefix table. Confirmed live and current, not deprecated:
+  `AC_000001` resolves right now (`Ovine mastadenovirus A, complete genome`).
+- See `docs/KNOWN_ISSUES.md` K-017 for full detail.
+
+**Fix 2 — routing bugs (correctly recognized, sent to the wrong database):**
+- `NP_`/`XP_`/`YP_`/`WP_`/`AP_` (RefSeq **protein**) were lumped into the
+  same `'refseq'` type as RefSeq **nucleotide** prefixes, and `'refseq'`
+  only ever routed to `fetch_one_world2()`, which always queries NCBI Entrez
+  `db=nuccore` — a database these accessions don't exist in. Confirmed live
+  for all 5 prefixes that they resolve correctly (with the expected
+  organism) in `db=protein` and not in `db=nuccore`. `AP_` was found
+  affected by the same bug mid-fix — it had already passed Fix 1's
+  pattern-match test, but nobody had checked which database it actually
+  lives in. Fixed via a new World 4 (`'refseq_protein'`, `WORLD_4_TYPES`),
+  following the extensibility pattern `CLAUDE.md` had already pre-approved
+  ("If a World 4 is ever added, continue this naming pattern —
+  `fetch_one_world4`"). `query_entrez_protein()`/`fetch_one_refseq_protein()`
+  mirror the existing nucleotide functions exactly, just `db=protein`.
+- `GCA_`/`GCF_` (genome assembly) accessions were also routed to
+  `fetch_one_world2()` (`db=nuccore`), which cannot resolve them at all.
+  Confirmed live this isn't fixable by pointing at a different database the
+  same way as protein: `esearch`/`esummary` against `db=assembly` correctly
+  finds these accessions, but `efetch` explicitly rejects
+  `rettype=fasta` for `db=assembly` — an assembly has no single fetchable
+  sequence, it's a whole genome package (multi-hundred-MB to multi-GB).
+  Per this project's own established rule (`CLAUDE.md` Performance
+  Expectations: never bulk-download full genomes to the user's machine),
+  the fix is deliberately metadata-only: `query_entrez_assembly()`/
+  `fetch_one_assembly()` return organism, species-match, assembly status,
+  and the official FTP path — no sequence content. Added a new `ftp_path`
+  column to the "Sequence Records" sheet, the only actionable thing to give
+  a user for an assembly row.
+- **A real crash found and fixed while building the assembly fix**:
+  `format_fasta_record()` raised `AttributeError: 'float' object has no
+  attribute 'splitlines'` — reproduced directly, not just reasoned about —
+  when an assembly row (no `_fasta_full` key) is merged into the same
+  DataFrame as a World 2/3/4 row that has one: pandas fills the missing key
+  with `NaN` (a float) once the column exists at all, not with an absent
+  key. Fixed by making `format_fasta_record()` reject non-string input the
+  same way it already rejects `"N/A"`. Also fixed a related, now-exposed
+  inaccuracy: the "N sequences written" terminal message read
+  `len(ok_world2)` (row count) instead of `write_fasta_file()`'s actual
+  return value — harmless before this fix (every "OK" World 2/3 row always
+  had real FASTA content), wrong now that an assembly row can be "OK" with
+  zero sequence content.
+- See `docs/KNOWN_ISSUES.md` K-018 for full detail.
+
+**Verification, both fixes**: a 42-case accession-type reference table
+(reconstructed from `classify_accession()`'s own regex branches, since the
+project's original reference table was pasted into a chat during early
+development and never saved verbatim in the repo — see
+`PROJECT_HISTORY.md:526`), now locked in as `tests/test_accession_classification.py`,
+passes 42/42 with zero regressions on the 38 categories that already worked.
+Full suite re-run after both fixes: 97 CLI tests + 35 web app tests, all
+passing. Live end-to-end verification through the actual running web app
+(not just the CLI) for both fixes: `SRP000032`/`AC_000001` (Fix 1) and a
+real mixed file of `NP_000537.3` + `GCF_000001405.40` (Fix 2) — the latter
+came back `completed`, with the real downloaded Excel file's "Sequence
+Records" sheet showing the correct `ftp_path` for the assembly row, and the
+real downloaded FASTA file containing only the protein sequence with zero
+attempt to fetch the genome.
+
 ### Added — 2026-07-04 (Phase 0, Task 1, Stage 4 of 4 — outputs, downloads, trial limit)
 > **Status: DONE — code, 47 automated tests, and live end-to-end verification
 > against real APIs all complete. Task 1 as a whole is now done.** See the
