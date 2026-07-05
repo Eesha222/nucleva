@@ -521,7 +521,12 @@ def get_run_accessions(results_df: pd.DataFrame) -> list:
         sys.exit(1)
 
     run_accessions = results_df["run_accession"].dropna().astype(str).tolist()
-    run_accessions = [a for a in run_accessions if a not in ("NOT_FOUND", "N/A", "")]
+    # Exclude non-run placeholders by pattern, not exact match: World 2/3/4
+    # rows carry run_accession values like "N/A (sequence record, not a run)"
+    # or "N/A (protein record, not a run)", which the old exact-string filter
+    # (only "N/A"/"NOT_FOUND"/"") let slip through into Galaxy submission.
+    run_accessions = [a for a in run_accessions
+                      if a and not a.startswith("N/A") and a != "NOT_FOUND"]
     return run_accessions
 
 
