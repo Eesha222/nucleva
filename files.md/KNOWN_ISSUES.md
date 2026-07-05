@@ -8,25 +8,25 @@ This document tracks every known bug, limitation, open question, and potential r
 
 ## K-001: Stage-ordering bug in Galaxy reference-genome resolution
 
-**Status**: Confirmed, unresolved.
+**Status**: Resolved. Found already fixed during 2026-07-05 documentation review — code inspection confirms the fix; this entry was simply never updated when it happened.
 
-**Description**: `resolve_reference_genome()` in `galaxy_bridge.py` is designed to first check whether Galaxy's own server already has a needed reference genome built in — this requires an already-connected `GalaxyClient` instance. However, in the pipeline's current stage order, reference-genome resolution (Stage 6) runs **before** the stage that actually establishes the Galaxy connection (Stage 8). The function call was updated to expect a connected client, but the underlying stage ordering was not corrected.
+**Description (historical)**: `resolve_reference_genome()` in `galaxy_bridge.py` was designed to first check whether Galaxy's own server already has a needed reference genome built in — this requires an already-connected `GalaxyClient` instance. The pipeline's stage order previously ran reference-genome resolution **before** the stage that established the Galaxy connection.
 
-**Impact**: Strategy 1 of the genome-resolution cascade (Galaxy built-in genome check) cannot currently function as designed, since no connected client exists at the point it would need one. The function would either error or silently skip to its external fallbacks (Ensembl, then NCBI RefSeq, then manual prompt) every time, defeating the main purpose of D-011.
+**Resolution**: `galaxy_bridge.py`'s `run_galaxy_bridge()` now explicitly connects first (Stage A: `connect()` + `create_history()`), then detects workflow type (Stage B), *then* resolves the reference genome (Stage C, passed the already-live connection from Stage A), then generates the sample table and submits (Stage D). The function's own docstring documents this exact fix: *"An earlier version of this tried to resolve the reference genome (Stage C) before connecting to Galaxy (Stage A)... This file fixes that by connecting first."* Confirmed directly by reading `run_galaxy_bridge()`'s current implementation — this is not aspirational language, the code genuinely calls `connect()` before `resolve_reference_genome()`.
 
-**Possible solution**: Reorder the stages so the Galaxy connection (currently part of Stage 8) is established first, then pass the connected client into the reference-genome-resolution step, then proceed with sample-table generation and final data submission. See `TODO.md` High Priority.
+**Note**: this doesn't change Phase 2's overall status — `galaxy_bridge.py` is still not fully verified end-to-end (see `CLAUDE.md`, `PHASE1_BRIEF.md`), and Galaxy integration work generally remains deferred until after beta (`PHASE2_BRIEF.md` Task 4). This entry only concerns the specific stage-ordering bug, which is fixed.
 
 ---
 
 ## K-002: Hardcoded NCBI API key in `ena_pipeline.py`
 
-**Status**: Confirmed via direct inspection of the latest script, unresolved.
+**Status**: Resolved. Found already fixed during 2026-07-05 documentation review, same as K-001 — code inspection confirms the fix; this entry was never updated when it happened.
 
-**Description**: The script's configuration section contains a constant holding a real-looking NCBI API key value directly in plain text in the file. This directly contradicts the project's own established security pattern for the Galaxy API key, which is deliberately kept out of the shareable script and stored only in a separate, non-shared `config.json` file (see D-008).
+**Description (historical)**: The script's configuration section used to contain a constant holding a real-looking NCBI API key value directly in plain text in the file.
 
-**Impact**: Anyone who receives a copy of `ena_pipeline.py` — including for the explicitly-planned future possibility of selling or sharing it — would also receive this API key. Depending on what that key is tied to, this could allow unauthorized use under the key owner's NCBI account/quota.
+**Resolution**: `ena_pipeline.py`'s `NCBI_API_KEY` is now populated via `_load_ncbi_api_key()`, which reads `cfg.get("ncbi", {}).get("api_key", "")` from `config.json` — exactly the fix this entry originally proposed, following the same pattern already established for the Galaxy key. `config_template.json` correctly shows the placeholder shape (`"ncbi": {"api_key": "PASTE_YOUR_NCBI_API_KEY_HERE"}`). Confirmed `config.json` itself is gitignored and has no commit history in this repo (`git log --all -- config.json` returns nothing) — the key was never actually committed.
 
-**Possible solution**: Move the NCBI key into `config.json` alongside the Galaxy key, following the exact same pattern already established for Galaxy. **Additionally, rotate the currently-exposed key** on the relevant NCBI account, since simply removing it from the file does not undo prior exposure (including exposure within this conversation history itself). See `docs/SECURITY.md` for full detail.
+**Not yet confirmed**: whether the specific key that was originally exposed (in this project's own conversation history, per this entry's original text) was ever rotated on the NCBI account side — moving it out of the file doesn't undo prior exposure. That's a human action on the NCBI account, not something verifiable by reading the code. See `docs/SECURITY.md`.
 
 ---
 
@@ -44,25 +44,25 @@ This document tracks every known bug, limitation, open question, and potential r
 
 ## K-004: Two coexisting Galaxy-integration modules with overlapping responsibility
 
-**Status**: Confirmed via direct inspection, unresolved.
+**Status**: Resolved. Found already fixed during 2026-07-05 documentation review — confirmed `galaxy_connector.py` no longer exists anywhere in the project.
 
-**Description**: The project folder contains both `galaxy_connector.py` (an earlier implementation) and `galaxy_bridge.py` (a newer, more complete implementation covering workflow detection, reference resolution, sample-table generation, and submission). The main script's `submit_to_galaxy()` function currently calls into `galaxy_bridge.py`, but `galaxy_connector.py` still exists in the project folder and is still referenced conceptually in some earlier documentation/discussion.
+**Description (historical)**: The project folder used to contain both `galaxy_connector.py` (an earlier implementation) and `galaxy_bridge.py`. `submit_to_galaxy()` called into `galaxy_bridge.py`, but `galaxy_connector.py` still existed in the project folder.
 
-**Impact**: Ambiguity about which module is authoritative going forward; risk of accidentally editing or relying on the wrong one in future work; unclear whether `galaxy_connector.py` is safe to delete or still serves some purpose not yet identified.
-
-**Possible solution**: Explicitly confirm `galaxy_bridge.py` fully supersedes `galaxy_connector.py`, then either delete the older file or clearly mark it as archived/deprecated with a comment explaining why it's retained, if at all.
+**Resolution**: `galaxy_connector.py` has been deleted — `galaxy_bridge.py` is now the only Galaxy-integration module in the project. One small leftover noticed while confirming this: `ena_pipeline.py` still has a comment (`# OPTIONAL — Galaxy Submission (uses galaxy_connector.py)`) naming the deleted file, right above `submit_to_galaxy()`, which itself correctly imports from `galaxy_bridge` — a stale comment, not a functional issue. Not fixed as part of this documentation pass since it's a one-line code comment, not a doc file; flagging for whenever `ena_pipeline.py` is next touched.
 
 ---
 
 ## K-005: `bioblend` referenced in documentation but not consistently used in implementation
 
-**Status**: Confirmed via direct inspection, unresolved.
+**Status**: Resolved — but via the opposite fix from what this entry originally proposed, worth reading carefully. Found already changed during 2026-07-05 documentation review.
 
-**Description**: The main script's docstring and installation instructions list `bioblend` as a dependency for Galaxy integration. However, `galaxy_bridge.py`'s actual `GalaxyClient` implementation talks to the Galaxy REST API directly via `requests`, not via `bioblend`.
+**Description (historical)**: The main script's docstring and installation instructions listed `bioblend` as a dependency for Galaxy integration, while `galaxy_bridge.py`'s actual implementation (`GalaxyClient`, a custom class talking to the Galaxy REST API directly via `requests`) didn't use it.
 
-**Impact**: A new user following the documented install instructions installs a library that the current primary Galaxy-integration code path doesn't actually depend on (though it may still be used by the older `galaxy_connector.py` — see K-004), creating confusion about what's actually required.
+**Resolution**: `galaxy_bridge.py` has since been rewritten — there is no `GalaxyClient` class anymore (confirmed: zero matches for `GalaxyClient` anywhere in the codebase). Every Galaxy call (`connect()`, `create_history()`, `resolve_reference_genome()`'s genome lookup, sample submission, workflow invocation) now goes through `bioblend.galaxy.GalaxyInstance` directly. So documentation and implementation now agree — bioblend is genuinely required, not optional — which is the opposite direction from this entry's original proposed fix (which assumed the custom client would remain primary).
 
-**Possible solution**: Audit exactly which Galaxy-integration code path is authoritative (resolve K-004 first), then update either the documentation (if `bioblend` truly isn't needed) or the implementation (if standardizing on `bioblend` is preferred) so the two are consistent.
+**New gap this creates, not yet resolved**: `bioblend` is not listed in `requirements.txt` (repo root) — the code will hard-fail at runtime (`sys.exit(1)` with an explicit error message) for anyone who installs from `requirements.txt` alone and then tries to use Galaxy integration. Worth adding `bioblend` to `requirements.txt` next time this file is touched.
+
+**Also now stale as a result, flagged but not changed here**: `CLAUDE.md`'s "Libraries to Use" table still describes bioblend as "optional" with the custom client as primary, and its "Preferred Coding Style" section still describes `GalaxyClient` as "the one place object-oriented design was intentionally used" — neither is true anymore. `DECISIONS.md` D-013 ("Custom lightweight Galaxy REST client (`GalaxyClient`) alongside continued references to `bioblend`") is built entirely around a class that no longer exists. These weren't updated as part of this pass since it's a substantive rewrite of both files' Galaxy-architecture description, not a mechanical fix — flagging for a decision on how to handle it, rather than silently rewriting `CLAUDE.md`'s standing instructions or a past `DECISIONS.md` entry.
 
 ---
 
@@ -98,7 +98,7 @@ This document tracks every known bug, limitation, open question, and potential r
 
 **Impact**: Older scanned journal papers or image-only PDF exports will not work with this tool as-is.
 
-**Possible solution (future)**: Add OCR (optical character recognition) support as a fallback when no text is found — explicitly noted as a "future idea," not currently planned work. See `TODO.md`.
+**Possible solution (future)**: Add OCR (optical character recognition) support as a fallback when no text is found — explicitly noted as a "future idea," not currently planned work.
 
 ---
 

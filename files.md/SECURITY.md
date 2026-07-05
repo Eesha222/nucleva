@@ -100,7 +100,7 @@ The project's privacy architecture (see D-005 and D-006 in `DECISIONS.md` for fu
 
 ## Future Hardening Ideas
 
-- Implement the NCBI-key relocation and rotation described above (highest priority — see `TODO.md`).
+- ~~Implement the NCBI-key relocation described above~~ — **Done**, confirmed 2026-07-05: `NCBI_API_KEY` now loads from `config.json` (gitignored, never committed) rather than being hardcoded in `ena_pipeline.py`. See `docs/KNOWN_ISSUES.md` K-002. **Still outstanding**: confirming the originally-exposed key value was actually rotated on the NCBI account itself — moving it out of the file doesn't undo prior exposure, and that's a human account action, not something visible from the code.
 - Rotate the previously-shared Galaxy API key.
 - Add a `.gitignore` (or equivalent) the moment any version-control system is introduced for this project, covering `config.json` and any other future secret-bearing file.
 - Before any real Phase 3 deployment: replace the development-mode console-printed verification-link fallback with a real, properly-configured email-sending service, and ensure that fallback path cannot be accidentally left active in a production environment.

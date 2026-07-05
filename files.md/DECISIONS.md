@@ -202,7 +202,7 @@ Each entry documents a major decision, the context it was made in, alternatives 
 
 **Reason for choosing**: Directly addresses both the demonstrated unreliability of external file-server downloads and the explicit demand for a solution that generalizes beyond a handful of hardcoded test species.
 
-**Future implications**: The stage-ordering fix (connect to Galaxy before attempting genome resolution, not after) is required before this strategy can actually function as designed — this is the single most important open technical task. See `TODO.md`.
+**Future implications**: The stage-ordering fix (connect to Galaxy before attempting genome resolution, not after) is required before this strategy can actually function as designed. **Update, 2026-07-05**: confirmed already fixed — see `docs/KNOWN_ISSUES.md` K-001 (now marked Resolved) for detail on the current, corrected stage order in `galaxy_bridge.py`.
 
 ---
 
@@ -220,7 +220,7 @@ Each entry documents a major decision, the context it was made in, alternatives 
 
 **Reason for choosing**: Explicitly requested scoping decision: FASTA + species only, no Galaxy yet, with Phase 2 work for this deferred to later.
 
-**Future implications**: This is a legitimate, scoped-out future task, not a bug — see `TODO.md` for "World 2/3 → Galaxy integration" as a future idea.
+**Future implications**: This is a legitimate, scoped-out future task, not a bug — submitting World 2/3 sequence/protein FASTA output to Galaxy downstream workflows (today only World 1 runs go to Galaxy) remains a real, undone future idea. Gated the same way as the rest of Galaxy integration: see `PHASE2_BRIEF.md` Task 4, which only starts once beta feedback signals real demand.
 
 ---
 
@@ -238,7 +238,7 @@ Each entry documents a major decision, the context it was made in, alternatives 
 
 **Reason for choosing custom client for new work**: Finer control during active development and debugging of a still-unstable integration.
 
-**Future implications**: This inconsistency should be resolved — either standardize fully on the custom client and remove `bioblend` from install instructions, or migrate the custom client's functionality onto `bioblend` if it turns out to cover everything needed. See `docs/KNOWN_ISSUES.md` and `TODO.md`.
+**Future implications**: This inconsistency should be resolved — either standardize fully on the custom client and remove `bioblend` from install instructions, or migrate the custom client's functionality onto `bioblend` if it turns out to cover everything needed. **Update, 2026-07-05**: resolved, but via the second option, not the first — `galaxy_bridge.py` has since been rewritten with no `GalaxyClient` class at all; every Galaxy call now goes through `bioblend` directly. This decision record's premise (a custom REST client is primary) is now out of date. See `docs/KNOWN_ISSUES.md` K-005 for full detail, including a new gap this surfaced (`bioblend` missing from `requirements.txt`) and a flag that `CLAUDE.md`'s Galaxy-architecture guidance is now stale too — neither fixed here, since it's a substantive rewrite of standing guidance, not a mechanical correction.
 
 ---
 
