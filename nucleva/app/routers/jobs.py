@@ -53,7 +53,15 @@ def submit_job(
             detail="Trial limit reached — no runs remaining on your account.",
         )
 
-    ext = Path(file.filename).suffix.lower()
+    # Reduce the client-supplied filename to a bare basename before it ever
+    # touches the filesystem. file.filename is attacker-controlled and Starlette
+    # does not strip path components, so a name like "../../../../tmp/evil.txt"
+    # would otherwise escape UPLOADS_DIR — the random token prefix only lands on
+    # the first path segment, and later ".." segments still traverse up. See P2.
+    safe_name = Path(file.filename or "upload").name   # drops any directory part
+    safe_name = safe_name.lstrip(".") or "upload"      # no leading dots / empty
+
+    ext = Path(safe_name).suffix.lower()
     if ext not in SUPPORTED_EXTENSIONS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -61,7 +69,14 @@ def submit_job(
                    f"{', '.join(sorted(SUPPORTED_EXTENSIONS))}",
         )
 
-    stored_path = UPLOADS_DIR / f"{secrets.token_hex(8)}_{file.filename}"
+    stored_path = UPLOADS_DIR / f"{secrets.token_hex(8)}_{safe_name}"
+    # Defense in depth: never write outside UPLOADS_DIR even if the basename
+    # step above is ever weakened.
+    if UPLOADS_DIR.resolve() not in stored_path.resolve().parents:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid file name.",
+        )
     with open(stored_path, "wb") as fh:
         fh.write(file.file.read())
 

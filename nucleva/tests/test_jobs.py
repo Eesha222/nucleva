@@ -24,6 +24,29 @@ def test_submit_requires_auth(client):
     assert r.status_code in (401, 403)
 
 
+def test_submit_filename_path_traversal_blocked(client, tmp_path):
+    """P2: a malicious upload filename must not write outside uploads/.
+
+    `tmp_path` is the same object the `client` fixture used to build the
+    per-test uploads dir, so we can inspect the real filesystem here.
+    """
+    headers = signup_verify_login(client, email="traversal@example.com")
+    uploads_dir = tmp_path / "uploads"
+
+    r = _upload(client, headers, "../../../../tmp/evil.txt", b"accession\nSRR12345678\n")
+    assert r.status_code == 201  # accepted — classification finds the accession
+
+    # The stored file must live directly inside uploads/, basenamed to evil.txt.
+    stored = list(uploads_dir.glob("*_evil.txt"))
+    assert len(stored) == 1
+    assert stored[0].parent.resolve() == uploads_dir.resolve()
+
+    # Nothing escaped: no evil.txt anywhere under tmp_path outside uploads/.
+    escaped = [p for p in tmp_path.rglob("*evil.txt")
+               if p.parent.resolve() != uploads_dir.resolve()]
+    assert escaped == []
+
+
 def test_submit_rejects_unsupported_extension(client):
     headers = signup_verify_login(client, email="b@example.com")
     r = _upload(client, headers, "photo.png", b"\x89PNG\r\n", content_type="image/png")
