@@ -79,6 +79,7 @@ import pandas as pd
 import time
 import argparse
 import sys
+import os
 import re
 import json
 import zipfile
@@ -101,12 +102,18 @@ MAX_RETRIES          = 3    # retries per sample if a request fails
 RETRY_DELAY          = 2    # seconds to wait between retries
 REQUEST_TIMEOUT      = 30   # seconds before a request times out
 
-# NCBI API Key is loaded from config.json to keep it secure and out of this script.
-# If not present in config.json, it defaults to "".
-#
+# NCBI API key: an env var takes priority (required for a deployed web app,
+# where the working directory a process starts from can't be relied on —
+# see docs/KNOWN_ISSUES.md K-025), falling back to config.json next to this
+# script itself (Path(__file__), not a CWD-relative Path("config.json"), so
+# this resolves the same way no matter where the process was launched from).
+# If neither is present, defaults to "" (unauthenticated Entrez rate limit).
 def _load_ncbi_api_key() -> str:
+    env_key = os.environ.get("NCBI_API_KEY", "").strip()
+    if env_key:
+        return env_key
     try:
-        config_path = Path("config.json")
+        config_path = Path(__file__).resolve().parent / "config.json"
         if config_path.exists():
             with open(config_path) as f:
                 cfg = json.load(f)

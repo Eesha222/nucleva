@@ -25,4 +25,4 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from ena_pipeline import MAX_WORKERS, fetch_one_routed, save_results  # noqa: E402
+from ena_pipeline import MAX_WORKERS, NCBI_API_KEY, fetch_one_routed, save_results  # noqa: E402
