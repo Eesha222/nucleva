@@ -224,7 +224,9 @@ Each entry documents a major decision, the context it was made in, alternatives 
 
 ---
 
-## D-013: Custom lightweight Galaxy REST client (`GalaxyClient`) alongside continued references to `bioblend`
+## D-013 — SUPERSEDED: Custom lightweight Galaxy REST client (`GalaxyClient`) alongside continued references to `bioblend`
+
+**Superseded 2026-07-07**: this decision's premise no longer holds — `galaxy_bridge.py` has been rewritten with no `GalaxyClient` class at all; every Galaxy call now goes through `bioblend.galaxy.GalaxyInstance` directly (see the "Update, 2026-07-05" note below, and `KNOWN_ISSUES.md` K-005/K-028). Kept here as a historical record rather than deleted, since it documents real reasoning that shaped the project at the time — read it as "what we decided and why, before the bioblend rewrite," not as the current architecture.
 
 **Decision**: `galaxy_bridge.py` implements its own minimal Galaxy API client directly using `requests`, rather than relying exclusively on the `bioblend` library, even though `bioblend` is still referenced in the main script's docstring and install instructions.
 

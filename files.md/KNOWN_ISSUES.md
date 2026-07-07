@@ -252,6 +252,8 @@ This document tracks every known bug, limitation, open question, and potential r
 
 **Possible solution**: Not yet decided between several directions (cap/paginate large single-accession expansions in the output, a pre-submission warning, per-row rather than per-job trial cost, or deciding current behavior is fine as-is). See `DECISIONS.md`'s open entry ("OPEN — not yet decided") for full framing — deliberately not resolved here or there yet.
 
+**Update 2026-07-07 — a specific direction was designed, but NOT built**: while scoping K-024 (below), a concrete approach for this exact question was worked out and agreed, but deliberately deferred to a future pass rather than rushed in: a lightweight count-only pre-check against ENA's `/api/count` endpoint (confirmed live and working — `query=secondary_study_accession="SRP000032"` returns `3273`, matching the real row count exactly, for a fraction of the cost of the full `/filereport` fetch; BioProject-style `PRJ*` accessions use `query=study_accession="..."` instead — verified against a real public BioProject), then branch per accession: ≤5,000 rows → fetch fully and write that one accession's own dedicated output file; >5,000 rows → write a small file containing just the accession, the estimated count, and a "contact us for larger batches" message, with no partial data. This still needs: a new `JobAccession.output_path` column, branching in `runner.py`'s fetch dispatch, exclusion of these accessions from the main output file so they aren't double-counted, a new per-accession download endpoint, and test coverage including a live-verified case. **None of this is implemented yet** — do not treat K-019 as resolved. See K-024 for what actually shipped in the same pass (a flat cap unrelated to this question).
+
 ---
 
 ## K-020: Galaxy submission leaked World 2/3/4 placeholder "run accessions" past the exact-string filter
@@ -312,8 +314,79 @@ This document tracks every known bug, limitation, open question, and potential r
 
 ---
 
+## K-024: No upload size cap or accession-count cap — one request could trigger unbounded work
+
+**Status**: Fixed 2026-07-07 (found via independent repo audit — see `Fable Suggested.md`, finding P3).
+
+**Description**: `POST /jobs/submit` read the entire uploaded file into memory with a plain `file.file.read()` — no size ceiling, so a multi-GB upload would be read fully into memory before anything rejected it. Separately, there was no cap on the number of accessions a single file could contain, and a single Study/BioProject accession can expand to thousands of fetched runs (see K-019 — `SRP000032` alone expanded to 3,273 rows live). Trial accounting is per-`Job`, not per-row (D-019), so one trial run could trigger tens of thousands of outbound ENA/NCBI/DDBJ calls and monopolize the shared Entrez rate limiter, starving every other user's fetches.
+
+**Impact**: an authenticated user (trivial to become one before K-022's partial fix, and still possible if the invite gate is left unconfigured) could submit one request that reads an arbitrarily large file into memory and/or drives an effectively unbounded number of outbound API calls under a single trial reservation.
+
+**Fix**: `submit_job` now reads the upload with a ceiling (`MAX_UPLOAD_BYTES = 5 MB`) and returns 413 if exceeded, and rejects (400) any file whose classification produces more than `MAX_ACCESSIONS_PER_JOB = 2000` accessions, asking the user to split the file. (First drafted at 500, matching `CLAUDE.md`'s "~500 samples" performance claim — but that number was never derived from real timing/rate-limiter math, just borrowed from an existing doc claim. Raised to 2000 on review, comfortably above 1,000 listed accessions already verified working live, since 500 was more conservative than proven reality.) This caps how many *distinct listed accessions* one file can contain — it is a completely different axis from K-019's concern and does **not** address it: a single Study/BioProject accession is one row against this cap and can still expand to tens of thousands of fetched rows once it's actually queried. See the K-019 update above for the (designed-but-not-yet-built) direction for that separate problem.
+
+**Verified**: `nucleva/tests/test_jobs.py::test_submit_rejects_oversized_upload` and `::test_submit_rejects_too_many_accessions` — an upload over the byte ceiling returns 413, and a file with `MAX_ACCESSIONS_PER_JOB + 1` valid `SRR` accessions returns 400 with the split-the-file message and does not leave the uploaded file behind on disk. Full existing suite (43 tests) still passes.
+
+---
+
+## K-025: Web-app NCBI API key load is CWD-relative, not deploy-safe
+
+**Status**: Open (found via independent repo audit — see `Fable Suggested.md`, finding P5).
+
+**Description**: `ena_pipeline.py::_load_ncbi_api_key()` reads `Path("config.json")` — a path resolved against the process's current working directory, not an absolute path next to the script. The documented launch command (`uvicorn nucleva.app.main:app`, run from the repo root) happens to make this resolve to the *root* `config.json` (the Galaxy/NCBI one), not `nucleva/config.json` (the JWT-secret one) — but this only works by accident of where the process happens to be started from. There is also no environment-variable override, even though Task 3's own stated goal is "environment-variable-based secrets."
+
+**Impact**: on a hosting platform where the working directory differs from what's assumed here, or where only `nucleva/config.json` is provisioned (as Task 3 step 3 implies), the NCBI key silently fails to load — the Entrez rate limiter silently falls back to the unauthenticated 3/sec ceiling instead of the keyed 10/sec ceiling, with nothing surfacing the misconfiguration. Not yet observed in a live incident (no deploy has happened yet); this is a pre-deploy correction to Task 3's scope, not a currently-active bug.
+
+**Possible fix (not yet applied)**: prefer an `NCBI_API_KEY` env var first, then fall back to an absolute path (`Path(__file__).resolve().parent / "config.json"`) instead of a bare relative `Path("config.json")`; log a startup warning if the key ends up empty. See `Fable Suggested.md` P5 for the full step-by-step.
+
+---
+
+## K-026: SQLite is still in place; Postgres migration (Task 3) not yet started
+
+**Status**: Open — this is Task 3's own scope (`PHASE1_BRIEF.md`), tracked here only so this document doesn't imply it's done.
+
+**Description**: `nucleva/app/config.py::DATABASE_URL` is still hardcoded to `sqlite:///{DB_PATH}`. SQLite does not handle concurrent writers well — each background job opens its own session and commits after every accession (`runner.py`), so concurrent submissions from multiple testers will raise `OperationalError: database is locked` once real multi-user traffic arrives. `database.py` is already written so only `DATABASE_URL` needs to change (the `check_same_thread`/`sqlite` guard is conditional), so the migration itself is mechanical — it just hasn't been done, because no hosting platform has been chosen yet.
+
+**Impact**: none today (single local user, single process). Becomes a real failure mode the moment 2+ testers submit jobs at the same time against a deployed instance still on SQLite.
+
+**Note**: the audit that surfaced this (`Fable Suggested.md` P6) also traced the trial reserve/refund logic specifically and confirmed it is race-safe as designed (a single conditional `UPDATE ... WHERE trial_runs_used < trial_run_limit`) — that part is not a bug, only the SQLite write-contention risk is open here.
+
+**Fix (not yet applied)**: complete Task 3's Postgres migration (set `DATABASE_URL` from an env var), pin the deploy to a single worker process (`--workers 1`, no default multi-worker), per K-015.
+
+---
+
+## K-027: The "large batch stays non-blocking" claim has never been checked against real fetch latency
+
+**Status**: Open (found via independent repo audit — see `Fable Suggested.md`, finding P7).
+
+**Description**: PHASE0 Task 1's acceptance criterion — "a 50+ accession batch completes without blocking other API requests" — is asserted done in the docs, but every test in `nucleva/tests/` stubs the real fetch (`conftest.py` monkeypatches `runner.fetch_one_routed` to an instant fake). The `BackgroundTasks`-based design (sync fetch handed to Starlette's threadpool) is correct in principle, but this specific claim has only ever been exercised against an instant fake, never against real network latency.
+
+**Impact**: none known — the design is sound and the failure mode (if any) would show up as slow-but-not-broken responses, not silent corruption. This is a verification gap, not a confirmed defect.
+
+**Possible fix (not yet applied)**: one live check — start a small job (~5 accessions, respecting the beta trial cap) and, while it runs, confirm `GET /health` and `GET /jobs/` from a second client both respond within about a second. No code change expected unless the check actually fails.
+
+---
+
+## K-028: Documentation ↔ code discrepancies (README.md, CLAUDE.md, DECISIONS.md)
+
+**Status**: Fixed 2026-07-07 (found via independent repo audit — see `Fable Suggested.md`, finding P8).
+
+**Description**: Several doc claims no longer matched the actual code:
+- `README.md` described `pipeline_export.py` as an existing "universal reader" for Phase 2 exports — this file does not exist anywhere in the repo.
+- `README.md`'s file-structure listing named `classifier.py` and `file_reader.py` — the actual files are `classify.py` and `fetchers.py`.
+- `README.md`'s API endpoints table omitted `GET /jobs/{job_id}/download/{filetype}`, despite it being a core, already-implemented endpoint.
+- `CLAUDE.md` described `GalaxyClient` as "the one place object-oriented design was intentionally used" — that class no longer exists (see K-005); `galaxy_bridge.py` now uses `bioblend.galaxy.GalaxyInstance` throughout.
+- `DECISIONS.md` D-013 was written entirely around the now-removed `GalaxyClient` design, with no note that it had been superseded.
+
+**Impact**: none to running code — these are all doc-only claims — but a real risk to anyone (including a future AI assistant) trusting the docs' description of the codebase's actual structure over the code itself.
+
+**Fix**: `README.md`'s Phase 2 architecture section now marks the universal-reader/export design as not-yet-built rather than describing `pipeline_export.py` as if it exists; the file-structure listing now shows `classify.py`/`fetchers.py`; the endpoints table now includes the download route. `CLAUDE.md`'s Galaxy-architecture note now describes `bioblend.galaxy.GalaxyInstance` as the actual client in use. `DECISIONS.md` D-013 is now marked superseded (not deleted) with a pointer to the bioblend rewrite.
+
+**Verified**: doc text cross-checked directly against `find nucleva/app/pipeline`, `grep -n "class GalaxyClient" galaxy_bridge.py` (no match), and `jobs.py`'s route list.
+
+---
+
 ## Cross-References
 - [`../DECISIONS.md`](../DECISIONS.md) — decisions that produced several of these issues (D-008, D-011, D-013, D-014, D-017, D-018, D-019, D-021, D-022, D-023, and the open Study/BioProject-scale question referenced by K-019)
 - [`../PROJECT_HISTORY.md`](../PROJECT_HISTORY.md) — full narrative context
 - [`SECURITY.md`](SECURITY.md) — full detail on the security-related issues above (K-002, K-003, K-010, K-022, K-023)
-- [`../Fable Suggested.md`](../Fable%20Suggested.md) — the independent repo audit that found K-020 through K-023
+- [`../Fable Suggested.md`](../Fable%20Suggested.md) — the independent repo audit that found K-020 through K-028

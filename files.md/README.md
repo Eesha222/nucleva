@@ -196,7 +196,7 @@ Only World 1 run accessions are sent to Galaxy. World 2/3 placeholders (`"N/A (s
 ### Architecture — `galaxy_bridge.py`
 
 ```
-pipeline_export.py          ← reads Phase 1 output once, produces clean exports
+galaxy_bridge.py::get_results_dataframe()   ← reads Phase 1's Excel output directly
         ↓
 galaxy_bridge.py            ← Galaxy-specific translation layer
   Stage A: Connect to Galaxy (API key from config.json)
@@ -210,7 +210,9 @@ Galaxy history created, data fetching running in background
 Direct link to Galaxy history printed to terminal
 ```
 
-`pipeline_export.py` is the universal reader — it reads Phase 1's output once and produces three standard exports (`sample_summary`, `fastq_manifest`, `species_breakdown`) that any downstream tool can consume. Adding a new downstream tool (MEGA bridge, Nextflow bridge etc.) in future only requires writing a new thin bridge file, not re-reading Phase 1's output from scratch.
+Today, `galaxy_bridge.py` reads Phase 1's output itself — `get_results_dataframe()` reads the "All Results" sheet directly from the saved Excel file (or, on the integrated `--galaxy` path, receives the in-memory DataFrame straight from `ena_pipeline.py`). There is no separate universal-reader module.
+
+**Not yet built**: a standalone `pipeline_export.py` that reads Phase 1's output once and produces standard exports (e.g. `sample_summary`, `fastq_manifest`, `species_breakdown`) any downstream tool could consume, so a new bridge (MEGA, Nextflow, etc.) would only need a thin translation layer rather than its own reader. This was the original design intent for Phase 2's architecture but was never implemented — see `KNOWN_ISSUES.md` K-028.
 
 ### How to use Phase 2
 
@@ -296,6 +298,8 @@ Ensembl's FTP server has been intermittently unreliable when accessed from Galax
 > **Important distinction**: the coverage-fixture testing above is groundwork that happened to find real bugs — it is **not** Task 2 itself. Task 2 (per `PHASE1_BRIEF.md`) requires sourcing 5-10 real, messy supplementary-data files from actual published papers (merged Excel headers, accessions embedded in prose, scanned-image PDFs, non-English headers, mixed-world columns, etc.) and running them through the app as a real user would. That work has not started yet.
 >
 > **Independent repo audit and fixes (2026-07-06)** — an independent, read-only audit of the full repository (`Fable Suggested.md`) found and this pass fixed four issues ahead of Task 3's deploy: root `requirements.txt` was missing `requests`/`openpyxl` (a fresh CLI install failed immediately); the trial-run limit was bypassable via unlimited self-serve accounts (signup returned its own verification token in the response, and email-format validation doesn't bound real distinct users) — mitigated for the beta via a config-driven invite-code gate on signup, though the underlying token-in-response-body issue remains a separate, still-open follow-up; an upload filename path-traversal vulnerability in `POST /jobs/submit` that let an authenticated user write a file outside `uploads/`; and a Galaxy-submission bug where World 2/3/4 placeholder "run accessions" survived `get_run_accessions()`'s exact-string filter and would have been submitted to Galaxy's `fasterq-dump` tool. All four are fixed and covered by new regression tests. Full detail in `docs/KNOWN_ISSUES.md` K-020 through K-023, `DECISIONS.md` D-023 (invite-code gate), and `CHANGELOG.md`.
+>
+> **Audit follow-up (2026-07-07)** — two more `Fable Suggested.md` findings closed: (1) `POST /jobs/submit` had no upload size limit and no cap on how many distinct accessions a file could list, so one request could read an arbitrarily large file into memory and drive an unbounded number of outbound API calls under a single trial reservation — fixed with a 5 MB upload ceiling and a cap of 2,000 listed accessions per file. **This cap does not address Study/BioProject accessions that expand to many thousands of rows once fetched** (see `docs/KNOWN_ISSUES.md` K-019) — that remains a separate, open problem; a specific design for it (an ENA count-only pre-check, then either a dedicated output file per large accession or a size-limited flag file) was scoped during this pass but deliberately not built yet. (2) Several stale doc claims were corrected to match the actual code: the non-existent `pipeline_export.py` module, the file-structure listing (now `classify.py`/`fetchers.py`/`outputs.py`), the missing download endpoint in the API table, `CLAUDE.md`'s description of the removed `GalaxyClient` class, and `DECISIONS.md` D-013 (now marked superseded). Full detail in `docs/KNOWN_ISSUES.md` K-024 through K-028 and `CHANGELOG.md`.
 
 ---
 
@@ -359,6 +363,7 @@ open http://127.0.0.1:8089/docs
 | POST | `/jobs/submit` | Bearer JWT | Upload file → parse → classify → create job. Enforces 5-run trial limit |
 | GET | `/jobs/{job_id}` | Bearer JWT | Status + metadata for one job |
 | GET | `/jobs/` | Bearer JWT | All jobs for current user |
+| GET | `/jobs/{job_id}/download/{filetype}` | Bearer JWT | Download the job's `excel` or `fasta` output file |
 
 ### System
 | Method | Path | Auth | Description |
@@ -388,7 +393,6 @@ open http://127.0.0.1:8089/docs
 ena_pipeline/               ← Phase 1 script (standalone)
 ├── ena_pipeline.py
 ├── galaxy_bridge.py
-├── pipeline_export.py
 ├── config.json             ← NEVER share
 └── config_template.json
 
@@ -409,9 +413,10 @@ nucleva/                    ← Phase 3 web app
     │   ├── auth.py
     │   └── jobs.py
     └── pipeline/
-        ├── classifier.py   ← World 1/2/3 classification
-        ├── file_reader.py  ← Excel/Word/TXT parsing
-        └── runner.py       ← Job orchestration
+        ├── classify.py     ← World 1/2/3 classification (reuses ena_pipeline.py)
+        ├── fetchers.py     ← Fetch bridge (reuses ena_pipeline.py's fetch dispatch)
+        ├── outputs.py      ← Excel/FASTA output generation per job
+        └── runner.py       ← Job orchestration (BackgroundTasks, trial accounting)
 ```
 
 ---

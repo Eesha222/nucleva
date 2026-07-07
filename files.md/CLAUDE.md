@@ -26,7 +26,7 @@ The user is building this with the long-term intent of (a) validating it with re
 
 - **Plain `requests` + `ThreadPoolExecutor`** for concurrency — not `asyncio`, not third-party async HTTP libraries. This was a deliberate simplicity choice made early in the project; do not "upgrade" it without being asked.
 - **Functions over classes** in `ena_pipeline.py` — the existing code is function-based with module-level constants for configuration (e.g. `ACCESSION_PATTERN`, `MAX_WORKERS`, `NCBI_API_KEY`). Match this style; do not refactor into a class-based design unless explicitly requested.
-- **One class is acceptable** in `galaxy_bridge.py` (`GalaxyClient`) — this wraps the Galaxy REST API and is the one place object-oriented design was intentionally used, because it models a stateful connection. Do not generalize this pattern back into `ena_pipeline.py`.
+- **`galaxy_bridge.py` is function-based, like `ena_pipeline.py`** — the earlier custom `GalaxyClient` class no longer exists (see `docs/KNOWN_ISSUES.md` K-005/K-028); every Galaxy call now goes through `bioblend.galaxy.GalaxyInstance` directly. Do not reintroduce a custom OO wrapper around the Galaxy API without discussing it first.
 - **Print-based progress output** — the CLI uses formatted `print()` statements with checkmarks/crosses/warning symbols (✓ ✗ ⚠) and box-drawing characters for a clear, friendly terminal experience, since the user relies on these visual cues to know what happened at each step. Preserve this style in any CLI-facing code; do not replace it with a logging framework unless asked.
 - **Inline comments explaining *why*, not just *what*** — see the accession-pattern section near the top of `ena_pipeline.py` for the expected level of comment detail. This codebase is meant to be understandable by future maintainers (including the non-CS-background owner) without needing this conversation as context.
 - **Stage numbering convention in terminal output**: `[1/3]`, `[2/3]`, `[3/3]` for Phase 1 steps; a separate `[5/8]`–`[8/8]` numbering scheme was established for Phase 2 stages (Stages 1–4 conceptually being part of Phase 1, 5–8 being workflow-detection/reference-resolution/sample-table/Galaxy-submission). Preserve this numbering if adding new stages.
@@ -40,7 +40,7 @@ The user is building this with the long-term intent of (a) validating it with re
 | Excel I/O | `openpyxl` (via pandas `ExcelWriter`) | Multi-sheet output depends on this |
 | Word doc reading | built-in `zipfile` + `xml.etree.ElementTree` | Used to read `.docx` XML directly without a third-party dependency — a deliberate choice to minimize install requirements |
 | PDF reading | `pymupdf` (imported as `fitz`) | **Must remain lazily imported** inside `read_pdf()` only — see Performance section below |
-| Galaxy SDK (optional) | `bioblend` | Referenced in the script's docstring/instructions; `galaxy_bridge.py` primarily uses a custom lightweight REST client instead — both approaches currently coexist, see `docs/KNOWN_ISSUES.md` |
+| Galaxy SDK (required) | `bioblend` | `galaxy_bridge.py` uses `bioblend.galaxy.GalaxyInstance` directly for every Galaxy call (connect, history, genome resolution, sample submission, workflow invocation) — the earlier custom REST client (`GalaxyClient`) no longer exists, see `docs/KNOWN_ISSUES.md` K-005 |
 | Planned backend (Phase 3) | `fastapi`, `sqlalchemy`, `python-jose`, `passlib` | Drafted in `models.py`/`auth.py`, not wired up to a running server yet |
 
 ## Libraries to Avoid
