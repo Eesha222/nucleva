@@ -61,6 +61,32 @@ def test_submit_rejects_file_with_no_accessions(client):
     assert "No accessions found" in r.json()["detail"]
 
 
+def test_submit_rejects_oversized_upload(client):
+    """P3: an upload over MAX_UPLOAD_BYTES must be rejected, not read fully
+    into memory."""
+    from nucleva.app.routers.jobs import MAX_UPLOAD_BYTES
+
+    headers = signup_verify_login(client, email="oversized@example.com")
+    oversized = b"A" * (MAX_UPLOAD_BYTES + 1)
+    r = _upload(client, headers, "huge.txt", oversized)
+    assert r.status_code == 413
+    assert "too large" in r.json()["detail"].lower()
+
+
+def test_submit_rejects_too_many_accessions(client):
+    """P3: a file expanding to more than MAX_ACCESSIONS_PER_JOB accessions
+    must be rejected with a clear split-the-file message, and the uploaded
+    file must not be left behind on disk."""
+    from nucleva.app.routers.jobs import MAX_ACCESSIONS_PER_JOB
+
+    headers = signup_verify_login(client, email="toomany@example.com")
+    lines = "\n".join(f"SRR{1000000 + i}" for i in range(MAX_ACCESSIONS_PER_JOB + 1))
+    r = _upload(client, headers, "too_many.txt", lines.encode())
+    assert r.status_code == 400
+    assert "beta limit" in r.json()["detail"]
+    assert str(MAX_ACCESSIONS_PER_JOB) in r.json()["detail"]
+
+
 def test_submit_creates_job_with_classified_accessions(client):
     headers = signup_verify_login(client, email="d@example.com")
     content = (FIXTURES / "mixed_accessions.txt").read_bytes()

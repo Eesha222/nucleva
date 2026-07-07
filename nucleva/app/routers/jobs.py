@@ -30,6 +30,20 @@ _DOWNLOAD_KINDS = {
     "fasta": ("fasta_path", "text/plain"),
 }
 
+# Beta-appropriate abuse/scale bounds (P3): an accession list is tiny, so 5 MB
+# is generous headroom for real files while still ruling out a multi-GB upload
+# being read fully into memory. 2000 is set comfortably above 1,000 listed
+# accessions in one file, already verified working live — not a guess. This
+# caps how many DISTINCT accessions one file can list; it does NOT bound how
+# many rows a single Study/BioProject accession expands to once fetched (a
+# single such accession sails through this cap at 1/2000 and can still
+# return tens of thousands of rows — see KNOWN_ISSUES.md K-019). A separate,
+# per-accession-expansion safeguard (count-check before fetching, own output
+# file per large BioProject/Study accession) has been designed but not yet
+# built — see K-019 for the agreed direction, deferred to a future pass.
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_ACCESSIONS_PER_JOB = 2000
+
 
 @router.post("/submit", response_model=schemas.JobOut, status_code=status.HTTP_201_CREATED)
 def submit_job(
@@ -77,8 +91,16 @@ def submit_job(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid file name.",
         )
+    # Read with a ceiling rather than file.file.read() unbounded — otherwise a
+    # multi-GB upload is read fully into memory before anything rejects it. See P3.
+    data = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"File too large (max {MAX_UPLOAD_BYTES // (1024 * 1024)} MB).",
+        )
     with open(stored_path, "wb") as fh:
-        fh.write(file.file.read())
+        fh.write(data)
 
     try:
         classified = classify_file(str(stored_path))
@@ -91,6 +113,14 @@ def submit_job(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No accessions found in this file.",
+        )
+
+    if len(classified) > MAX_ACCESSIONS_PER_JOB:
+        stored_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"This file has {len(classified)} accessions; the beta limit "
+                   f"is {MAX_ACCESSIONS_PER_JOB}. Please split it into smaller files.",
         )
 
     job = models.Job(
