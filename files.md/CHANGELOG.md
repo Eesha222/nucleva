@@ -8,6 +8,11 @@ This project follows the spirit of [Semantic Versioning](https://semver.org/): `
 
 ## [Unreleased]
 
+### Fixed — 2026-07-07 (P5: NCBI API key load was CWD-relative, not deploy-safe)
+`ena_pipeline.py::_load_ncbi_api_key()` read `Path("config.json")` — resolved against the process's current working directory, not an absolute path next to the script. The documented launch command happened to make this work today by accident of where the process starts from, but on a hosting platform with a different working directory (or where only `nucleva/config.json` is provisioned), the key would silently fail to load and the Entrez rate limiter would silently fall back to the unauthenticated 3/sec ceiling instead of 10/sec — with nothing surfacing the misconfiguration.
+
+Fixed: an `NCBI_API_KEY` environment variable now takes priority (env vars are process-wide, immune to CWD); the `config.json` fallback is now resolved via `Path(__file__).resolve().parent`, always next to `ena_pipeline.py` itself, never the caller's cwd. `nucleva/app/main.py` now prints a one-line startup warning if the resolved key is empty, so a misconfigured deploy is visible immediately rather than showing up later as unexplained Entrez slowness. New regression tests (`tests/test_ncbi_api_key.py`) lock in both the env-var priority and the CWD-independence (a `config.json` planted in an unrelated directory is confirmed not to be picked up). See `docs/KNOWN_ISSUES.md` K-025.
+
 ### Fixed / Added — 2026-07-07 (independent repo audit follow-up — abuse caps + doc corrections)
 Continuation of the 2026-07-06 audit pass below, closing two more findings from `Fable Suggested.md`:
 
