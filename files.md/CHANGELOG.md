@@ -8,6 +8,13 @@ This project follows the spirit of [Semantic Versioning](https://semver.org/): `
 
 ## [Unreleased]
 
+### Fixed — 2026-07-08 (P1: closed the remaining signup trial-limit bypass)
+The 2026-07-06 pass closed the unlimited-accounts angle of K-022 (invite-code gate) but left the underlying issue open: `POST /auth/signup` still returned the real verification token directly in its JSON response body, so any client could self-verify with zero inbox access — if the invite gate were ever left unconfigured in a real deployment, the original bypass would return in full.
+
+Added `config.DEV_MODE` (`bool`, default `False` — secure by default), read live in `signup()` rather than imported as a bound constant so it stays overridable in tests. `SignupResponse.verification_link` is now `str | None`, populated only when `DEV_MODE` is true; `nucleva/config_template.json` documents `"dev_mode": false`. The token is still printed server-side **unconditionally** — console/log access is operator-only, not a remote attack surface, and it's what lets a beta operator manually relay the link to a hand-invited tester until real email is built (F4). Local dev/tests set `DEV_MODE` true explicitly (`nucleva/tests/conftest.py`), mirroring how a real local `config.json` would.
+
+New tests confirm the response leaks nothing when `DEV_MODE` is off, and that the account can still be verified via the server-printed token (proving the fix doesn't orphan real signups). Full suite: 174 tests (129 root + 45 nucleva) passing. See `docs/KNOWN_ISSUES.md` K-022 (now fully Fixed), `DECISIONS.md` D-023, `SECURITY.md`.
+
 ### Fixed — 2026-07-07 (P5: NCBI API key load was CWD-relative, not deploy-safe)
 `ena_pipeline.py::_load_ncbi_api_key()` read `Path("config.json")` — resolved against the process's current working directory, not an absolute path next to the script. The documented launch command happened to make this work today by accident of where the process starts from, but on a hosting platform with a different working directory (or where only `nucleva/config.json` is provisioned), the key would silently fail to load and the Entrez rate limiter would silently fall back to the unauthenticated 3/sec ceiling instead of 10/sec — with nothing surfacing the misconfiguration.
 

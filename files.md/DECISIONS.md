@@ -420,6 +420,8 @@ Each entry documents a major decision, the context it was made in, alternatives 
 
 **Future implications**: Before signup is ever opened to the general public, K-022's remaining half must be completed first: stop returning the verification token in the signup response, and add a `DEV_MODE` config flag so the token-printing convenience is structurally impossible to leave active in a real deployment. The invite-code gate alone is not sufficient for open signup — it only holds as long as someone remembers to keep `invite_codes` populated.
 
+**Update, 2026-07-08**: the remaining half described above is now done. `config.DEV_MODE` (default `False`) gates whether `SignupResponse.verification_link` is populated at all — a real deployment that never sets `dev_mode: true` gets no token in the response, full stop, regardless of whether `invite_codes` happens to be populated. The server-side `print()` of the token is deliberately left unconditional (not gated by `DEV_MODE`), since that's the only way a beta operator can currently relay a verification link to a real tester without a live SMTP integration — console/log access is operator-only, not the remote-client attack surface this fix closes. See `docs/KNOWN_ISSUES.md` K-022 for the full before/after and verification detail.
+
 ---
 
 ## OPEN — not yet decided: how should Study/BioProject accessions that expand to very large row counts be handled?
