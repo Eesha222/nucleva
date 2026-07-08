@@ -92,5 +92,39 @@ def test_verify_with_invalid_token_rejected(client):
     assert r.status_code == 400
 
 
+def test_signup_does_not_leak_token_when_dev_mode_off(client, monkeypatch):
+    """P1/K-022: the real vulnerability was the verification token being
+    returned to any HTTP caller, not printed server-side. With DEV_MODE off
+    (the secure default a real deployment must run with), the response must
+    contain no token/link in any form — a client should have no way to
+    self-verify without ever seeing the operator's server logs."""
+    monkeypatch.setattr("nucleva.app.config.DEV_MODE", False)
+
+    r = _signup(client, email="secure@example.com")
+    assert r.status_code == 201
+    body = r.json()
+    assert body.get("verification_link") is None
+    assert "token=" not in str(body)
+
+
+def test_signup_with_dev_mode_off_can_still_be_verified_via_server_log(client, monkeypatch, capsys):
+    """The token is still printed server-side regardless of DEV_MODE — this
+    is what lets a beta operator manually relay it to a hand-invited tester
+    in the absence of a real email service. Confirms the account isn't
+    orphaned just because the response stopped leaking the token."""
+    monkeypatch.setattr("nucleva.app.config.DEV_MODE", False)
+
+    r = _signup(client, email="manual-verify@example.com")
+    assert r.status_code == 201
+    assert r.json().get("verification_link") is None
+
+    printed = capsys.readouterr().out
+    assert "token=" in printed
+    token = printed.split("token=")[1].split()[0].strip()
+
+    verify_resp = client.get("/auth/verify", params={"token": token})
+    assert verify_resp.status_code == 200
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))

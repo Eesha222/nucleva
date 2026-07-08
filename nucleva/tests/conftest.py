@@ -102,6 +102,11 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr("nucleva.app.pipeline.runner.SessionLocal", TestingSessionLocal)
     monkeypatch.setattr("nucleva.app.routers.jobs.UPLOADS_DIR", uploads_dir)
     monkeypatch.setattr("nucleva.app.pipeline.outputs.OUTPUTS_DIR", outputs_dir)
+    # Real local dev sets dev_mode: true in config.json to get the verification
+    # token back in the signup response instead of needing a real mail server —
+    # tests mirror that same explicit opt-in (see config.py's DEV_MODE docstring
+    # and K-022) rather than relying on the secure-by-default False.
+    monkeypatch.setattr("nucleva.app.config.DEV_MODE", True)
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()

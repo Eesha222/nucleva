@@ -54,6 +54,19 @@ TRIAL_RUN_LIMIT: int = _cfg.get("trial_run_limit", 5)
 # beta. One code is single-use (enforced by a unique column on User).
 INVITE_CODES: set = set(_cfg.get("invite_codes", []))
 
+# Controls whether POST /auth/signup returns the real email-verification
+# token/link in its JSON response body. Defaults to False (secure by
+# default) — a real deployment must not leak this, since any client that
+# received it could self-verify with no inbox access at all (see
+# docs/KNOWN_ISSUES.md K-022). The token is still printed server-side
+# regardless of this flag (console/log access is operator-only, not a
+# remote attack surface), which is how a hand-invited beta with no email
+# service wired up yet actually verifies real testers: the operator reads
+# the token from server logs and relays it out-of-band. Local dev/tests
+# set this True explicitly (see nucleva/tests/conftest.py) to keep the
+# convenient in-response token for iterating without a mail server.
+DEV_MODE: bool = _cfg.get("dev_mode", False)
+
 DATABASE_URL = f"sqlite:///{DB_PATH}"
 
 UPLOADS_DIR.mkdir(exist_ok=True)

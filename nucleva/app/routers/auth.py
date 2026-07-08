@@ -53,14 +53,21 @@ def signup(payload: schemas.SignupRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
     db.refresh(user)
 
-    # Dev mode: no email service wired up yet, so the verification link is
-    # returned directly (and printed) instead of emailed.
+    # No real email service wired up yet (see docs/KNOWN_ISSUES.md K-022 /
+    # DECISIONS.md D-023 for why that's deliberately deferred, not this pass).
+    # The token is always printed server-side — console/log access is
+    # operator-only, not a remote attack surface — so a beta operator can
+    # read it from logs and relay it out-of-band to a hand-invited tester.
+    # It is only ever included in the HTTP response when config.DEV_MODE is
+    # true (read live, not imported, so tests can toggle it): returning it to
+    # any caller unconditionally was the actual vulnerability (K-022) — it let
+    # any client self-verify immediately with zero inbox access.
     verification_link = f"/auth/verify?token={user.verification_token}"
     print(f"[dev] Verification link for {user.email}: {verification_link}")
 
     return schemas.SignupResponse(
         message="Account created. Verify your email to log in.",
-        verification_link=verification_link,
+        verification_link=verification_link if config.DEV_MODE else None,
     )
 
 

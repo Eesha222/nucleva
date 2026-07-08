@@ -24,7 +24,10 @@ class SignupRequest(BaseModel):
 
 class SignupResponse(BaseModel):
     message: str
-    verification_link: str  # printed/returned in dev mode; would be emailed in prod
+    # Only populated when config.DEV_MODE is true (see routers/auth.py::signup)
+    # — None in a real deployment, where the token is printed server-side for
+    # the operator to relay out-of-band instead, never returned to the client.
+    verification_link: str | None = None
 
 
 class LoginRequest(BaseModel):
