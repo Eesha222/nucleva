@@ -11,3 +11,5 @@ tests/fixtures/*.fasta
 # nucleva/ web app — per-user uploads and job outputs never get committed
 nucleva/uploads/*
 !nucleva/uploads/.gitkeep
+nucleva/outputs/*
+!nucleva/outputs/.gitkeep
