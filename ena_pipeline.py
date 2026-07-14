@@ -375,13 +375,30 @@ def read_excel(filepath: str):
         sys.exit(1)
 
     all_vals   = df[accession_col].dropna().astype(str).tolist()
-    accessions = [a for a in all_vals if ACCESSION_PATTERN.match(a)]
-    skipped    = len(all_vals) - len(accessions)
+    # Extract EVERY accession from each cell, not just one per cell. A single
+    # cell can hold several accessions under any delimiter ("A, B" / "A; B" /
+    # "A / B" / "A B") or bury them in prose ("Raw reads deposited as SRR..."),
+    # both of which occur in real supplementary tables. The previous
+    # ACCESSION_PATTERN.match(a) approach was anchored at the start of the cell
+    # and kept the whole cell string, so it silently dropped every accession
+    # after the first and every prose-embedded one (see
+    # TASK2_STRESS_TEST_REPORT.md / KNOWN_ISSUES.md K-029). findall() scans the
+    # entire cell and returns each match individually, so nothing is lost. This
+    # does not touch ACCESSION_PATTERN or classify_accession() — only how a cell
+    # is scanned. Order is preserved and duplicates collapsed (dict.fromkeys).
+    accessions = []
+    seen = set()
+    for cell in all_vals:
+        for hit in ACCESSION_PATTERN.findall(cell):
+            if hit not in seen:
+                seen.add(hit)
+                accessions.append(hit)
+    blank_rows = sum(1 for cell in all_vals if not ACCESSION_PATTERN.findall(cell))
 
     print(f"    ✓ Accession column: '{accession_col}'")
     print(f"    ✓ Accessions found: {len(accessions)}")
-    if skipped:
-        print(f"    ⚠  Skipped {skipped} non-accession rows (normal)")
+    if blank_rows:
+        print(f"    ⚠  {blank_rows} row(s) in this column held no accession (skipped)")
 
     # Find species column — by name first, then by content
     expected_species = {}
@@ -408,9 +425,14 @@ def read_excel(filepath: str):
     if species_col:
         print(f"    ✓ Species column  : '{species_col}' — verification enabled")
         for _, row in df.iterrows():
-            acc = str(row[accession_col]).strip() if pd.notna(row[accession_col]) else ""
-            sp  = str(row[species_col]).strip()   if pd.notna(row[species_col])  else ""
-            if ACCESSION_PATTERN.match(acc) and sp and sp.lower() not in ("nan", "n/a", ""):
+            cell = str(row[accession_col]).strip() if pd.notna(row[accession_col]) else ""
+            sp   = str(row[species_col]).strip()   if pd.notna(row[species_col])  else ""
+            if not sp or sp.lower() in ("nan", "n/a", ""):
+                continue
+            # A row's species attaches to EVERY accession extracted from that
+            # row's cell, not just a whole-cell string — mirrors the findall()
+            # extraction above so multi-accession and prose cells map correctly.
+            for acc in ACCESSION_PATTERN.findall(cell):
                 expected_species[acc] = sp
     else:
         print("    ℹ  No species column — species fetched from database (no verification)")

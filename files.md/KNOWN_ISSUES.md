@@ -387,8 +387,51 @@ This document tracks every known bug, limitation, open question, and potential r
 
 ---
 
+## K-029: Excel reader silently dropped multi-accession cells and prose-embedded accessions
+
+**Status**: Fixed 2026-07-14 (Phase 1, Task 2 — real messy-file stress test; see `../TASK2_STRESS_TEST_REPORT.md`).
+
+**Description**: `ena_pipeline.py::read_excel()` extracted accessions with `accessions = [a for a in all_vals if ACCESSION_PATTERN.match(a)]` (line 378). `ACCESSION_PATTERN.match(a)` is anchored at the **start** of the cell and kept the **entire cell string** — it never called `.findall()` and never split on delimiters. Two distinct silent failures resulted, both found by running real messy supplementary-style files through the actual running web app:
+1. **Multi-accession cells** (`messy1_common_names_multi_accession.xlsx`): a cell holding several accessions under any delimiter (`"A, B"` / `"A; B"` / `"A / B"` / `"A B"`) *starts* with a valid accession, so `.match()` passed and the whole string was stored as one "accession." Every accession after the first was silently discarded — 21 real accessions collapsed to 10 mangled strings.
+2. **Prose-embedded accessions** (`messy3_mixed_worlds_prose_embedded.xlsx`): a cell like `"Raw reads deposited as SRR12496221; reference genome NC_045512.2"` does **not** start with an accession, so `.match()` failed and the whole row was dropped. `read_excel()` had no free-text/`findall` path (that exists only in `read_docx()`/`read_pdf()`/`read_txt()`). 8 real accessions across 4 worlds collapsed to 1 mangled string, and the job then silently ended `failed` (see K-030).
+
+**Impact**: the most dangerous class per `PHASE1_BRIEF.md` Task 2's triage order — wrong/lost data with no warning. A researcher uploading either file shape would get results silently missing most of their accessions (and, on the multi-accession path, `found` rows that silently represented only the first accession in the cell) with nothing surfaced to indicate it.
+
+**Fix**: two surgical edits in `read_excel()` only — `ACCESSION_PATTERN` and `classify_accession()` were **not** touched (per `CLAUDE.md`'s "never change without asking" on the classification regex). (1) Extraction now iterates `ACCESSION_PATTERN.findall(cell)` over every cell in the detected accession column, order-preserving with duplicates collapsed, so multi-accession and prose cells both yield every accession. (2) The species loop now `findall`s each accession in a row's cell and maps each one to that row's species value, so `expected_species` is keyed per accession rather than per whole-cell string.
+
+**Verified**: `tests/test_messy_file_extraction.py` (6 tests) written **first** and shown failing against the unfixed code for the two silent cases, then passing after the fix; the 42-case reference table (`tests/test_accession_classification.py`) and the full root (135) + nucleva (45) suites stay green (**180 total**). Live end-to-end through the running web app: `messy1` extraction went 10 → **21** (job `completed`, all 21 found) and `messy3` went 1 → **8** across all four worlds (job `completed`, previously silent `failed`); the two clean guards (`messy2`=6, `messy4`=5) were unchanged.
+
+---
+
+## K-030: Terminal job status carried no surfaced detail — a failed job told the API user nothing
+
+**Status**: Fixed 2026-07-14 (Phase 1, Task 2).
+
+**Description**: `nucleva/app/pipeline/runner.py::_fetch_all_accessions()` set `job.status` to `completed`/`partial`/`failed` but left `job.status_detail` as `None` for those fetch-outcome terminal states (it was only ever set on the trial-limit-rejected and internal-error paths). So a job that ended `failed` — e.g. `messy3` before the K-029 fix, where the single mangled accession was `NOT_FOUND` — surfaced a bare `failed` with `status_detail: null`, giving the user no indication of *why* it failed or that accessions had been lost. This is the API-layer half of the same silent-failure problem as K-029.
+
+**Impact**: silent — the user could not distinguish "the file's accessions genuinely don't resolve" from "the parser dropped everything," since neither the reason nor the extraction count was surfaced in the failure.
+
+**Fix**: `_fetch_all_accessions()` now always populates `status_detail` with the fetch breakdown for every terminal state: `completed` → "All N accession(s) returned data.", `partial` → "X of N … returned data; Y not found[, Z errored].", `failed` → "None of the N accession(s) extracted from this file returned data …". `Job.total_accessions` already surfaces the extraction count in the submit/GET responses, so together the API user now sees both how many accessions were extracted and what happened to them.
+
+**Verified**: live jobs re-run through the web app after the fix each show a populated `status_detail` (e.g. `messy1` → "All 21 accession(s) returned data.", `messy3` → "All 8 accession(s) returned data."). No schema change was needed — `status_detail` already exists on `JobOut`.
+
+---
+
+## K-031: Species-column detection is English-header / Latin-binomial only — non-English headers and common names are silently not verified
+
+**Status**: Open — acceptable v1 limitation (found during Task 2; deliberately deferred).
+
+**Description**: `read_excel()` detects the species column two ways: an exact match of the column header against `SPECIES_COL_NAMES` (English keywords: `species`, `organism`, `scientific_name`, …), or, failing that, a content heuristic that looks for Latin-binomial-shaped values (`^[A-Z][a-z]+ [a-z]+`). A file whose species header is non-English (`messy4_spanish_headers_common_names.xlsx`: `"Especie (nombre común)"`) and whose values are lowercase common names (`"mono cangrejero"`, `"bonobo"`) matches neither, so the species column is silently not detected and no species verification runs (`expected_species` stays empty, `species_match` = "Not verified").
+
+**Impact**: low. Accession extraction itself is **unaffected** — accession-column detection is content-based and language-independent, so all of `messy4`'s 5 accessions across 3 worlds were extracted and fetched correctly. The only effect is that species verification is skipped for such files; and since common names cannot be matched against the databases' Latin binomials anyway, no *false* mismatch is produced (the safe direction). Distinct from the `messy1` case, where an **English** "Species" header of common names *is* detected and does produce (correct-by-the-rules but noisy) common-name-vs-Latin mismatch flags.
+
+**Possible solution (future)**: a common-name → Latin-binomial mapping and/or a multilingual set of species-header keywords. Not planned for v1 — logged here so the gap is visible rather than buried only in the stress-test report.
+
+---
+
 ## Cross-References
 - [`../DECISIONS.md`](../DECISIONS.md) — decisions that produced several of these issues (D-008, D-011, D-013, D-014, D-017, D-018, D-019, D-021, D-022, D-023, and the open Study/BioProject-scale question referenced by K-019)
 - [`../PROJECT_HISTORY.md`](../PROJECT_HISTORY.md) — full narrative context
 - [`SECURITY.md`](SECURITY.md) — full detail on the security-related issues above (K-002, K-003, K-010, K-022, K-023)
 - [`../Fable Suggested.md`](../Fable%20Suggested.md) — the independent repo audit that found K-020 through K-028
+- [`../TASK2_STRESS_TEST_REPORT.md`](../TASK2_STRESS_TEST_REPORT.md) — the Task 2 real-messy-file stress test that found K-029, K-030, and K-031

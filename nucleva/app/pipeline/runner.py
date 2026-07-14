@@ -112,13 +112,37 @@ def _fetch_all_accessions(db, job: models.Job) -> None:
 
     # Per PHASE0_BRIEF requirement #3: a job with some failures is "partial",
     # not "failed" — only mark "failed" if literally nothing was found.
-    statuses = {ja.status for ja in accessions.values()}
-    if statuses == {"found"}:
+    #
+    # status_detail is always populated with the extraction/fetch outcome so the
+    # result is never silent to the API user (Task 2: silent failures must be
+    # surfaced). total_accessions on the job already surfaces how many accessions
+    # were extracted from the file; this adds the fetch breakdown, so a job that
+    # ends "failed" tells the user *why* instead of showing a bare status (the
+    # messy3 prose-file case — see TASK2_STRESS_TEST_REPORT.md).
+    outcomes = [ja.status for ja in accessions.values()]
+    total = len(outcomes)
+    n_found = sum(1 for s in outcomes if s == "found")
+    n_not_found = sum(1 for s in outcomes if s == "not_found")
+    n_error = sum(1 for s in outcomes if s == "error")
+    err_note = f", {n_error} errored" if n_error else ""
+
+    unique = set(outcomes)
+    if unique == {"found"}:
         job.status = "completed"
-    elif "found" not in statuses:
+        job.status_detail = f"All {total} accession(s) returned data."
+    elif "found" not in unique:
         job.status = "failed"
+        job.status_detail = (
+            f"None of the {total} accession(s) extracted from this file returned "
+            f"data ({n_not_found} not found{err_note}). Check the accessions are "
+            f"valid and that each cell's accessions were separated as expected."
+        )
     else:
         job.status = "partial"
+        job.status_detail = (
+            f"{n_found} of {total} accession(s) returned data; "
+            f"{n_not_found} not found{err_note}."
+        )
     db.commit()
 
 

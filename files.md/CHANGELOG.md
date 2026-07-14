@@ -8,6 +8,18 @@ This project follows the spirit of [Semantic Versioning](https://semver.org/): `
 
 ## [Unreleased]
 
+### Fixed — 2026-07-14 (Task 2 stress test — silent Excel-extraction failures)
+Task 2's real-messy-file stress test (per `PHASE1_BRIEF.md`) ran 4 real supplementary-style files through the actual running web app (multipart upload, real auth, live ENA/NCBI/UniProt fetches) — not the CLI. It found **two silent failures**, both rooted in `ena_pipeline.py::read_excel()` line 378, where accessions were extracted with `ACCESSION_PATTERN.match(a)` — anchored at the cell start and keeping the whole cell string, never `findall`/splitting:
+
+- **Multi-accession cells (`messy1`)** — cells holding several accessions under mixed delimiters (`,` `;` `/` space) kept only the whole cell as one "accession," silently dropping every accession after the first: 21 real accessions collapsed to 10 mangled strings.
+- **Prose-embedded accessions (`messy3`)** — cells with accessions buried in prose don't *start* with an accession, so the whole row was dropped: 8 accessions across 4 worlds collapsed to 1 mangled string, and the job then ended a bare `failed` with no explanation.
+
+**Fix**: `read_excel()` now extracts via `ACCESSION_PATTERN.findall()` over each cell in the detected accession column (order-preserving, duplicates collapsed), and re-keys `expected_species` per extracted accession. `ACCESSION_PATTERN` and `classify_accession()` were **not** touched (per `CLAUDE.md`). Separately, `nucleva/app/pipeline/runner.py` now populates `status_detail` on every terminal state (completed/partial/failed) with the fetch breakdown, so a failed job is never silent again (the extraction count was already surfaced via `Job.total_accessions`).
+
+**Verified**: regression tests written first and shown red against the unfixed code (`tests/test_messy_file_extraction.py`, 6 tests), green after the fix; the 42-case reference table and full root (135) + nucleva (45) suites stay green — **180 total**. Live re-submission through the running web app: `messy1` 10 → **21** (`completed`, all found), `messy3` 1 → **8** across all worlds (`completed`, was silent `failed`), `messy2`=6 / `messy4`=5 unchanged, every job carrying a populated `status_detail`.
+
+**Deferred (logged, not fixed)**: species-column detection is English-header / Latin-binomial only, so non-English headers and common names (`messy4` Spanish) are silently not verified — a low-severity limitation (accession extraction is unaffected, and common names can't be verified against Latin DB names anyway). Scanned-image PDF (K-008) and text-PDF (K-007) remain **untested**, not passed — all 4 stress-test files are `.xlsx`, no PDF. See `docs/KNOWN_ISSUES.md` K-029/K-030/K-031 and `TASK2_STRESS_TEST_REPORT.md`.
+
 ### Fixed — 2026-07-08 (P1: closed the remaining signup trial-limit bypass)
 The 2026-07-06 pass closed the unlimited-accounts angle of K-022 (invite-code gate) but left the underlying issue open: `POST /auth/signup` still returned the real verification token directly in its JSON response body, so any client could self-verify with zero inbox access — if the invite gate were ever left unconfigured in a real deployment, the original bypass would return in full.
 
