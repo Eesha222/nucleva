@@ -86,6 +86,30 @@ def test_accession_marked_error_on_unexpected_fetch_exception(client, monkeypatc
     assert by_accession["ERR1234567"]["status"] == "found"
 
 
+def test_transient_fetch_error_counts_as_error_not_notfound(client, monkeypatch):
+    # A record carrying status="ERROR" (a transient failure the fetch layer
+    # couldn't confirm as a genuine absence — e.g. a persistent HTTP 429) must
+    # map to the "error" outcome, never "not_found". This is the job #10
+    # mislabel, guarded at the runner boundary.
+    def fake_fetch(accession, expected_species, session):
+        if accession == "ERR1234567":
+            return [result_row(accession, status="OK", source_database="ENA")]
+        return [result_row(accession, status="ERROR",
+                           source_database="NCBI Nucleotide query failed (HTTPError) — not confirmed absent")]
+
+    monkeypatch.setattr("nucleva.app.pipeline.runner.fetch_one_routed", fake_fetch)
+
+    headers = signup_verify_login(client, email="err-notfound@example.com")
+    job_id = _submit(client, headers).json()["id"]
+
+    job = client.get(f"/jobs/{job_id}", headers=headers).json()
+    assert job["status"] == "partial"
+    by_accession = {a["accession"]: a for a in job["accessions"]}
+    assert by_accession["NC_045512.2"]["status"] == "error"
+    assert by_accession["ERR1234567"]["status"] == "found"
+    assert "errored" in job["status_detail"]
+
+
 def test_job_never_left_running_if_fetch_setup_crashes(client, monkeypatch):
     class _BoomSession:
         def __init__(self, *args, **kwargs):

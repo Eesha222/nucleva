@@ -429,6 +429,32 @@ This document tracks every known bug, limitation, open question, and potential r
 
 ---
 
+## K-032: Transient fetch failures (rate-limit / timeout / 5xx) silently mislabeled as NOT_FOUND across every world
+
+**Status**: Resolved 2026-07-24.
+
+**Discovery**: Job #10 (`mammals_2000_accessions.xlsx`, 2000 GenBank COI accessions sourced live from NCBI Nucleotide) completed `partial` with **196 "not found"** — yet every one of those 196 genuinely exists on NCBI. Direct NCBI queries confirmed all sampled not-founds exist (old `AF`/`KJ` and new `PV`/`PX` alike), and re-running them through the pipeline returned them successfully. The 196 were **false negatives**, not missing data. The not-found accessions were spread uniformly (~7–12%) across accession ages, which ruled out an ENA/recency sync-lag explanation — and in fact World 2 never queries ENA at all, it queries NCBI Entrez directly.
+
+**Root cause — two coupled defects in `ena_pipeline.py`**:
+
+1. **Silent error coercion.** Every fetch helper wrapped its request logic in `except Exception: return None`, collapsing transient failures (HTTP 429 rate-limit, timeouts, 5xx, malformed responses) into the *same* `None` a genuine empty result returns. The `fetch_one_*` wrappers then recorded all of it as `NOT_FOUND` — with no logging — so a throttled request was indistinguishable from missing data.
+
+2. **Rate-limiter under-counting (verified per path — it was not uniform)**:
+   - **World 2 nucleotide & World 4 protein**: acquired the shared NCBI limiter **once per call** but each call makes **two** Entrez requests (esummary + efetch) → real outbound rate ~**2×** the limiter's belief. Under a 2000-accession, 15-thread burst that pushed ~20 req/s against NCBI's 10/s ceiling, drawing the 429s that were then mislabeled.
+   - **Assembly & World 1 NCBI SRA**: acquired the limiter **zero times** (Assembly had no `acquire()` at all; SRA was never limiter-gated) **and sent no API key**, so they ran effectively uncounted and at NCBI's keyless 3/s ceiling.
+   - **World 1 ENA/DDBJ and World 3 UniProt**: separate services, correctly outside the NCBI limiter — no request-counting bug there.
+
+**Fix** (applied to all paths): each query function now (a) returns `None` **only** for a genuine negative answer (empty idlist / empty body / an HTTP 404·400, which for DDBJ is a real "not in DDBJ"), (b) lets transient failures propagate as exceptions, and (c) acquires the NCBI limiter **per outbound request** and carries the API key on every NCBI Entrez call. Each `fetch_one_*` wrapper retries only transient failures and, if they persist, records a distinct **`ERROR`** status (`source_database: "… query failed (…) — not confirmed absent"`) with the real exception logged — never a false `NOT_FOUND`. Genuine empties still map to `NOT_FOUND` and no longer waste retries. World 1's ENA→SRA→DDBJ fallback now tracks whether any database failed transiently, so an unreachable database is never mistaken for a confirmed absence. `nucleva/app/pipeline/runner.py::_fetch_safe()` maps an `ERROR` record to the `error` per-accession outcome (surfaced in `status_detail` and the "Sequence Records" sheet), distinct from `not_found`.
+
+**Verified**:
+- **Job #10 re-run**: 196 not-found → **0** (193 found on a concurrent pass + 3 transient 429s correctly labeled `error`, all 3 then found on a gentle retry). Job #10 is now `completed`, **2000/2000 found**, outputs regenerated.
+- **Unit tests**: `tests/test_world2_notfound_vs_error.py` (3) and `tests/test_all_worlds_notfound_vs_error.py` (10) assert transient→`ERROR` / genuine→`NOT_FOUND` for World 1/2/3/4/Assembly; `nucleva/tests/test_runner.py` asserts the `ERROR`→`error` mapping. Full suite green.
+- **Live at-scale before/after** (genuinely-existing accessions, old behavior vs fixed, at concurrency 15): World 4 protein **10/120 false-not-found → 0**; Assembly **4/40 → 0** — the same ~8–10% signature as job #10. World 1 (60 SRA runs) and World 3 UniProt (120) showed 0 false negatives in both conditions: World 1 because ENA answers first for run accessions and short-circuits the SRA path, and UniProt because it is tolerant and was never NCBI-rate-limited — their labeling fix is covered by the unit tests.
+
+**Residual (low severity, logged)**: UniProt (World 3) has **no dedicated rate limiter** — it is correctly outside the NCBI limiter, but the codebase throttles it not at all. At beta scale it has not been observed to 429; a dedicated UniProt limiter is a future hardening item, not a current fault.
+
+---
+
 ## Cross-References
 - [`../DECISIONS.md`](../DECISIONS.md) — decisions that produced several of these issues (D-008, D-011, D-013, D-014, D-017, D-018, D-019, D-021, D-022, D-023, and the open Study/BioProject-scale question referenced by K-019)
 - [`../PROJECT_HISTORY.md`](../PROJECT_HISTORY.md) — full narrative context

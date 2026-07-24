@@ -75,8 +75,15 @@ def _fetch_safe(accession: str, expected_species: dict, session: requests.Sessio
         records = fetch_one_routed(accession, expected_species, session)
     except Exception as e:
         return "error", [{"sample_accession": accession, "status": "ERROR", "error": str(e)}]
-    found = any(r.get("status") == "OK" for r in records)
-    return ("found" if found else "not_found"), records
+    # Distinguish three outcomes, not two: a record now carries status="ERROR"
+    # when the fetch hit a transient failure (timeout / HTTP 429 / 5xx) that
+    # couldn't be confirmed as a genuine absence — that must count as "error",
+    # not "not_found", or we'd reintroduce the job #10 mislabel.
+    if any(r.get("status") == "OK" for r in records):
+        return "found", records
+    if any(r.get("status") == "ERROR" for r in records):
+        return "error", records
+    return "not_found", records
 
 
 def _fetch_all_accessions(db, job: models.Job) -> None:

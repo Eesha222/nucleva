@@ -647,108 +647,142 @@ def species_match(fetched: str, expected: str) -> bool:
 # STEP 2 — DATABASE QUERIES
 # ─────────────────────────────────────────────────────────────────────────────
 
+# HTTP status codes that represent a genuine negative answer from a database
+# ("this accession isn't here" / "not a valid id for this API"), as opposed to a
+# transient failure worth retrying. A DDBJ lookup for an accession it doesn't
+# hold returns 404 — that's a real "not in DDBJ", not an outage. Treating these
+# as absence, and letting everything else (429, 5xx, timeouts, connection/JSON
+# errors) propagate as exceptions, is what lets every fetch path tell NOT_FOUND
+# apart from ERROR instead of silently collapsing both into NOT_FOUND. See
+# docs/KNOWN_ISSUES.md (job #10 false-negative analysis).
+_GENUINE_ABSENT_STATUS = {400, 404}
+
+
 def query_ena(accession: str, session: requests.Session):
-    """Query ENA Portal API. Returns list of run records or None."""
-    try:
-        r = session.get(ENA_PORTAL_URL, params={
-            "accession": accession,
-            "result":    "read_run",
-            "fields":    ENA_FIELDS,
-            "format":    "json",
-        }, timeout=REQUEST_TIMEOUT)
-        r.raise_for_status()
-        data = r.json()
-        return data if data else None
-    except Exception:
+    """Query ENA Portal API. Returns a list of run records, or None if ENA
+    genuinely has no run data for this accession.
+
+    Does NOT swallow failures: a timeout / HTTP 429 / 5xx / malformed response
+    propagates so fetch_one() can distinguish "not in ENA" from "ENA didn't
+    answer" (the job #10 mislabel). ENA is a separate service from NCBI and is
+    deliberately not gated by the NCBI Entrez rate limiter."""
+    r = session.get(ENA_PORTAL_URL, params={
+        "accession": accession,
+        "result":    "read_run",
+        "fields":    ENA_FIELDS,
+        "format":    "json",
+    }, timeout=REQUEST_TIMEOUT)
+    if r.status_code in _GENUINE_ABSENT_STATUS:
         return None
+    r.raise_for_status()
+    if not r.text.strip():
+        return None  # empty body = no match, not a transient error
+    data = r.json()
+    return data if data else None
 
 
 def query_ncbi(accession: str, session: requests.Session):
-    """Query NCBI SRA via E-utilities. Returns list of run records or None."""
-    try:
-        r = session.get(NCBI_ESEARCH_URL, params={
-            "db": "sra", "term": accession,
-            "retmode": "json", "retmax": "20"
-        }, timeout=REQUEST_TIMEOUT)
-        r.raise_for_status()
-        ids = r.json().get("esearchresult", {}).get("idlist", [])
-        if not ids:
-            return None
+    """Query NCBI SRA via E-utilities. Returns a list of run records, or None if
+    SRA genuinely has none. Raises on transient failures rather than swallowing
+    them.
 
-        r2 = session.get(NCBI_EFETCH_URL, params={
-            "db": "sra", "id": ",".join(ids), "retmode": "xml"
-        }, timeout=REQUEST_TIMEOUT)
-        r2.raise_for_status()
-        text = r2.text
-
-        run_accs   = re.findall(r'\b([SED]RR\d+)\b', text)
-        exp_accs   = re.findall(r'\b([SED]RX\d+)\b', text)
-        sci_names  = re.findall(r'<SCIENTIFIC_NAME>(.*?)</SCIENTIFIC_NAME>', text)
-        tax_ids    = re.findall(r'<TAXON_ID>(\d+)</TAXON_ID>', text)
-        lib_strats = re.findall(r'<LIBRARY_STRATEGY>(.*?)</LIBRARY_STRATEGY>', text)
-        lib_layouts= re.findall(r'<LIBRARY_LAYOUT>\s*<(\w+)', text)
-        platforms  = re.findall(r'<PLATFORM>\s*<(\w+)', text)
-        models     = re.findall(r'<MODEL>(.*?)</MODEL>', text)
-
-        if not run_accs:
-            return None
-
-        return [{
-            "run_accession":        run_accs[i],
-            "experiment_accession": exp_accs[i]    if i < len(exp_accs)    else "N/A",
-            "scientific_name":      sci_names[0]   if sci_names            else "N/A",
-            "tax_id":               tax_ids[0]      if tax_ids              else "N/A",
-            "library_strategy":     lib_strats[i]  if i < len(lib_strats)  else "N/A",
-            "library_layout":       lib_layouts[i] if i < len(lib_layouts)  else "N/A",
-            "instrument_platform":  platforms[0]   if platforms            else "N/A",
-            "instrument_model":     models[0]       if models               else "N/A",
-            "fastq_ftp":            "N/A",
-            "sample_alias":         accession,
-        } for i in range(len(run_accs))]
-
-    except Exception:
+    Makes TWO Entrez requests (esearch + efetch), each individually gated by the
+    shared NCBI rate limiter and each carrying the API key — previously World 1's
+    SRA calls acquired the limiter zero times and sent no key, so they ran at
+    NCBI's 3/sec keyless ceiling while the limiter believed 10/sec was fine,
+    drawing 429s that were then mislabeled NOT_FOUND."""
+    entrez_rate_limiter.acquire()
+    r = session.get(NCBI_ESEARCH_URL, params={
+        "db": "sra", "term": accession,
+        "retmode": "json", "retmax": "20",
+        **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})
+    }, timeout=REQUEST_TIMEOUT)
+    if r.status_code in _GENUINE_ABSENT_STATUS:
         return None
+    r.raise_for_status()
+    ids = r.json().get("esearchresult", {}).get("idlist", [])
+    if not ids:
+        return None
+
+    entrez_rate_limiter.acquire()
+    r2 = session.get(NCBI_EFETCH_URL, params={
+        "db": "sra", "id": ",".join(ids), "retmode": "xml",
+        **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})
+    }, timeout=REQUEST_TIMEOUT)
+    if r2.status_code in _GENUINE_ABSENT_STATUS:
+        return None
+    r2.raise_for_status()
+    text = r2.text
+
+    run_accs   = re.findall(r'\b([SED]RR\d+)\b', text)
+    exp_accs   = re.findall(r'\b([SED]RX\d+)\b', text)
+    sci_names  = re.findall(r'<SCIENTIFIC_NAME>(.*?)</SCIENTIFIC_NAME>', text)
+    tax_ids    = re.findall(r'<TAXON_ID>(\d+)</TAXON_ID>', text)
+    lib_strats = re.findall(r'<LIBRARY_STRATEGY>(.*?)</LIBRARY_STRATEGY>', text)
+    lib_layouts= re.findall(r'<LIBRARY_LAYOUT>\s*<(\w+)', text)
+    platforms  = re.findall(r'<PLATFORM>\s*<(\w+)', text)
+    models     = re.findall(r'<MODEL>(.*?)</MODEL>', text)
+
+    if not run_accs:
+        return None
+
+    return [{
+        "run_accession":        run_accs[i],
+        "experiment_accession": exp_accs[i]    if i < len(exp_accs)    else "N/A",
+        "scientific_name":      sci_names[0]   if sci_names            else "N/A",
+        "tax_id":               tax_ids[0]      if tax_ids              else "N/A",
+        "library_strategy":     lib_strats[i]  if i < len(lib_strats)  else "N/A",
+        "library_layout":       lib_layouts[i] if i < len(lib_layouts)  else "N/A",
+        "instrument_platform":  platforms[0]   if platforms            else "N/A",
+        "instrument_model":     models[0]       if models               else "N/A",
+        "fastq_ftp":            "N/A",
+        "sample_alias":         accession,
+    } for i in range(len(run_accs))]
 
 
 def query_ddbj(accession: str, session: requests.Session):
-    """Query DDBJ. Returns list of run records or None."""
-    try:
-        r = session.get(
-            f"https://ddbj.nig.ac.jp/resource/biosample/{accession}",
+    """Query DDBJ. Returns a list of run records, or None if DDBJ genuinely has
+    no record for this accession — including an HTTP 404, which DDBJ returns for
+    accessions it simply doesn't hold (a real negative answer, not an outage).
+    Raises on transient failures. DDBJ is a separate service and is not gated by
+    the NCBI Entrez rate limiter."""
+    r = session.get(
+        f"https://ddbj.nig.ac.jp/resource/biosample/{accession}",
+        timeout=REQUEST_TIMEOUT,
+        headers={"Accept": "application/json"}
+    )
+    if r.status_code in _GENUINE_ABSENT_STATUS:
+        return None
+    r.raise_for_status()
+    data     = r.json()
+    attrs    = data.get("attributes", {})
+    runs     = data.get("sra", {}).get("runs", [])
+    sci_name = attrs.get("organism", "N/A")
+
+    if not runs:
+        r2 = session.get(
+            f"https://ddbj.nig.ac.jp/resource/sra-sample/{accession}/runs",
             timeout=REQUEST_TIMEOUT,
             headers={"Accept": "application/json"}
         )
-        r.raise_for_status()
-        data     = r.json()
-        attrs    = data.get("attributes", {})
-        runs     = data.get("sra", {}).get("runs", [])
-        sci_name = attrs.get("organism", "N/A")
+        if r2.status_code in _GENUINE_ABSENT_STATUS:
+            return None
+        r2.raise_for_status()
+        runs = r2.json() if isinstance(r2.json(), list) else []
 
-        if not runs:
-            r2 = session.get(
-                f"https://ddbj.nig.ac.jp/resource/sra-sample/{accession}/runs",
-                timeout=REQUEST_TIMEOUT,
-                headers={"Accept": "application/json"}
-            )
-            r2.raise_for_status()
-            runs = r2.json() if isinstance(r2.json(), list) else []
-
-        return [{
-            "run_accession":        (run.get("accession", run)
-                                     if isinstance(run, dict) else str(run)),
-            "experiment_accession": "N/A",
-            "scientific_name":      sci_name,
-            "tax_id":               attrs.get("taxon_id", "N/A"),
-            "library_strategy":     "N/A",
-            "library_layout":       "N/A",
-            "instrument_platform":  "N/A",
-            "instrument_model":     "N/A",
-            "fastq_ftp":            "N/A",
-            "sample_alias":         accession,
-        } for run in runs] if runs else None
-
-    except Exception:
-        return None
+    return [{
+        "run_accession":        (run.get("accession", run)
+                                 if isinstance(run, dict) else str(run)),
+        "experiment_accession": "N/A",
+        "scientific_name":      sci_name,
+        "tax_id":               attrs.get("taxon_id", "N/A"),
+        "library_strategy":     "N/A",
+        "library_layout":       "N/A",
+        "instrument_platform":  "N/A",
+        "instrument_model":     "N/A",
+        "fastq_ftp":            "N/A",
+        "sample_alias":         accession,
+    } for run in runs] if runs else None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -761,55 +795,67 @@ ENTREZ_BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 def query_entrez_nucleotide(accession: str, session: requests.Session) -> dict | None:
     """
     Queries NCBI Entrez for a GenBank/RefSeq/WGS nucleotide accession.
-    Returns sequence metadata + FASTA. Returns None if not found.
+    Returns sequence metadata + FASTA, or None ONLY when NCBI answered and the
+    accession genuinely isn't in db=nuccore (esummary returns an empty idlist).
+
+    Deliberately does NOT swallow transport/HTTP/parse failures. A timeout,
+    an HTTP 429 (rate-limit), a 5xx, or a non-JSON error page propagates as an
+    exception so the caller can retry it and, if it persists, record an ERROR
+    rather than a false NOT_FOUND. Collapsing those into None (the old
+    `except Exception: return None`) is exactly what mislabeled ~10% of job #10
+    as "not found" when the records existed — see docs/KNOWN_ISSUES.md.
+
+    Rate limiting is applied per outbound request, not per call: this function
+    issues TWO requests (esummary + efetch), so acquiring once per request is
+    what keeps the real outbound rate under NCBI's ceiling. Acquiring once per
+    call (as fetch_one_world2 used to) undercounted by 2x and was the primary
+    driver of the 429 throttling behind job #10's false negatives.
     """
-    try:
-        r = session.get(
-            f"{ENTREZ_BASE}/esummary.fcgi",
-            params={"db": "nuccore", "id": accession, "retmode": "json",
-                    **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})},
-            timeout=REQUEST_TIMEOUT
-        )
-        r.raise_for_status()
-        data = r.json()
-        result_block = data.get("result", {})
-        uids = result_block.get("uids", [])
-        if not uids:
-            return None
+    entrez_rate_limiter.acquire()
+    r = session.get(
+        f"{ENTREZ_BASE}/esummary.fcgi",
+        params={"db": "nuccore", "id": accession, "retmode": "json",
+                **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})},
+        timeout=REQUEST_TIMEOUT
+    )
+    r.raise_for_status()
+    data = r.json()
+    result_block = data.get("result", {})
+    uids = result_block.get("uids", [])
+    if not uids:
+        return None  # genuine "not in nuccore" — NCBI answered, record absent
 
-        summary = result_block.get(uids[0], {})
+    summary = result_block.get(uids[0], {})
 
-        organism    = summary.get("organism", "N/A")
-        title       = summary.get("title", "N/A")
-        seq_length  = summary.get("slen", "N/A")
-        mol_type    = summary.get("biomol", "N/A")
-        create_date = summary.get("createdate", "N/A")
-        tax_id      = summary.get("taxid", "N/A")
+    organism    = summary.get("organism", "N/A")
+    title       = summary.get("title", "N/A")
+    seq_length  = summary.get("slen", "N/A")
+    mol_type    = summary.get("biomol", "N/A")
+    create_date = summary.get("createdate", "N/A")
+    tax_id      = summary.get("taxid", "N/A")
 
-        r2 = session.get(
-            f"{ENTREZ_BASE}/efetch.fcgi",
-            params={"db": "nuccore", "id": accession,
-                    "rettype": "fasta", "retmode": "text",
-                    **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})},
-            timeout=REQUEST_TIMEOUT
-        )
-        r2.raise_for_status()
-        fasta_text = r2.text.strip()
+    entrez_rate_limiter.acquire()
+    r2 = session.get(
+        f"{ENTREZ_BASE}/efetch.fcgi",
+        params={"db": "nuccore", "id": accession,
+                "rettype": "fasta", "retmode": "text",
+                **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})},
+        timeout=REQUEST_TIMEOUT
+    )
+    r2.raise_for_status()
+    fasta_text = r2.text.strip()
 
-        return {
-            "accession":        accession,
-            "scientific_name":  organism,
-            "tax_id":           tax_id,
-            "title":            title,
-            "sequence_length":  seq_length,
-            "molecule_type":    mol_type,
-            "submission_date":  create_date,
-            "fasta_sequence":   fasta_text,
-            "record_type":      classify_accession(accession),
-        }
-
-    except Exception:
-        return None
+    return {
+        "accession":        accession,
+        "scientific_name":  organism,
+        "tax_id":           tax_id,
+        "title":            title,
+        "sequence_length":  seq_length,
+        "molecule_type":    mol_type,
+        "submission_date":  create_date,
+        "fasta_sequence":   fasta_text,
+        "record_type":      classify_accession(accession),
+    }
 
 
 # Global rate limiter for outbound NCBI Entrez requests — enforces NCBI's
@@ -833,17 +879,54 @@ def fetch_one_world2(accession: str, expected_species: dict) -> dict:
     expected_sp = expected_species.get(accession, "")
     session = requests.Session()
 
+    # Retry ONLY transient failures (exceptions). A None return means NCBI
+    # answered and the record genuinely isn't there — retrying that is pointless
+    # and just burns quota, so we break on it immediately. The rate limiter is
+    # now acquired per-request inside query_entrez_nucleotide(), not here.
     record = None
+    last_error = None
     for attempt in range(MAX_RETRIES):
-        entrez_rate_limiter.acquire()
-        record = query_entrez_nucleotide(accession, session)
-        if record:
-            break
-        if attempt < MAX_RETRIES - 1:
-            wait = RETRY_DELAY * (attempt + 1)  # 2s, 4s, 6s
-            time.sleep(wait)
+        try:
+            record = query_entrez_nucleotide(accession, session)
+            last_error = None
+            break  # definitive verdict: a dict (found) or None (genuinely absent)
+        except Exception as e:
+            last_error = e
+            if attempt < MAX_RETRIES - 1:
+                wait = RETRY_DELAY * (attempt + 1)  # 2s, 4s, 6s
+                time.sleep(wait)
 
-    if not record:
+    if record is None and last_error is not None:
+        # Transient failure that survived every retry. Do NOT call this
+        # NOT_FOUND — the accession may well exist; we simply never got a
+        # verdict from NCBI. Mislabeling this as NOT_FOUND is precisely the
+        # job #10 bug. Surface it as ERROR (counted separately, logged) so it's
+        # visible and retryable instead of silently recorded as missing data.
+        print(f"[ena] World 2 fetch ERROR for {accession}: "
+              f"{type(last_error).__name__}: {last_error}")
+        return {
+            "sample_accession":     accession,
+            "run_accession":        "ERROR",
+            "experiment_accession": "N/A",
+            "species_in_db":        "N/A",
+            "tax_id":               "N/A",
+            "expected_species":     expected_sp or "Not provided",
+            "species_match":        "N/A",
+            "source_database":      f"NCBI Nucleotide query failed ({type(last_error).__name__}) "
+                                    f"— not confirmed absent",
+            "library_strategy":     "N/A",
+            "library_layout":       "N/A",
+            "instrument_platform":  "N/A",
+            "instrument_model":     "N/A",
+            "fastq_ftp":            "N/A",
+            "status":               "ERROR",
+            "record_type":          classify_accession(accession),
+            "sequence_length":      "N/A",
+            "molecule_type":        "N/A",
+            "fasta_preview":        "N/A",
+        }
+
+    if record is None:
         return {
             "sample_accession":     accession,
             "run_accession":        "NOT_FOUND",
@@ -912,55 +995,58 @@ def query_entrez_protein(accession: str, session: requests.Session) -> dict | No
     """
     Queries NCBI Entrez db=protein for a RefSeq PROTEIN accession. Same
     shape as query_entrez_nucleotide(), just a different Entrez database.
-    Returns sequence metadata + FASTA. Returns None if not found.
+
+    Returns None only when NCBI answered and the accession genuinely isn't in
+    db=protein (empty idlist). Transient failures propagate as exceptions; each
+    of the two requests (esummary + efetch) acquires the shared NCBI rate
+    limiter individually (per-request, not per-call — the same 2x undercount
+    that drove job #10's throttling existed here too).
     """
-    try:
-        r = session.get(
-            f"{ENTREZ_BASE}/esummary.fcgi",
-            params={"db": "protein", "id": accession, "retmode": "json",
-                    **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})},
-            timeout=REQUEST_TIMEOUT
-        )
-        r.raise_for_status()
-        data = r.json()
-        result_block = data.get("result", {})
-        uids = result_block.get("uids", [])
-        if not uids:
-            return None
-
-        summary = result_block.get(uids[0], {})
-
-        organism    = summary.get("organism", "N/A")
-        title       = summary.get("title", "N/A")
-        seq_length  = summary.get("slen", "N/A")
-        mol_type    = summary.get("moltype", "N/A")
-        create_date = summary.get("createdate", "N/A")
-        tax_id      = summary.get("taxid", "N/A")
-
-        r2 = session.get(
-            f"{ENTREZ_BASE}/efetch.fcgi",
-            params={"db": "protein", "id": accession,
-                    "rettype": "fasta", "retmode": "text",
-                    **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})},
-            timeout=REQUEST_TIMEOUT
-        )
-        r2.raise_for_status()
-        fasta_text = r2.text.strip()
-
-        return {
-            "accession":        accession,
-            "scientific_name":  organism,
-            "tax_id":           tax_id,
-            "title":            title,
-            "sequence_length":  seq_length,
-            "molecule_type":    mol_type,
-            "submission_date":  create_date,
-            "fasta_sequence":   fasta_text,
-            "record_type":      classify_accession(accession),
-        }
-
-    except Exception:
+    entrez_rate_limiter.acquire()
+    r = session.get(
+        f"{ENTREZ_BASE}/esummary.fcgi",
+        params={"db": "protein", "id": accession, "retmode": "json",
+                **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})},
+        timeout=REQUEST_TIMEOUT
+    )
+    r.raise_for_status()
+    data = r.json()
+    result_block = data.get("result", {})
+    uids = result_block.get("uids", [])
+    if not uids:
         return None
+
+    summary = result_block.get(uids[0], {})
+
+    organism    = summary.get("organism", "N/A")
+    title       = summary.get("title", "N/A")
+    seq_length  = summary.get("slen", "N/A")
+    mol_type    = summary.get("moltype", "N/A")
+    create_date = summary.get("createdate", "N/A")
+    tax_id      = summary.get("taxid", "N/A")
+
+    entrez_rate_limiter.acquire()
+    r2 = session.get(
+        f"{ENTREZ_BASE}/efetch.fcgi",
+        params={"db": "protein", "id": accession,
+                "rettype": "fasta", "retmode": "text",
+                **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})},
+        timeout=REQUEST_TIMEOUT
+    )
+    r2.raise_for_status()
+    fasta_text = r2.text.strip()
+
+    return {
+        "accession":        accession,
+        "scientific_name":  organism,
+        "tax_id":           tax_id,
+        "title":            title,
+        "sequence_length":  seq_length,
+        "molecule_type":    mol_type,
+        "submission_date":  create_date,
+        "fasta_sequence":   fasta_text,
+        "record_type":      classify_accession(accession),
+    }
 
 
 def fetch_one_refseq_protein(accession: str, expected_species: dict) -> dict:
@@ -972,17 +1058,46 @@ def fetch_one_refseq_protein(accession: str, expected_species: dict) -> dict:
     expected_sp = expected_species.get(accession, "")
     session = requests.Session()
 
+    # Retry only transient failures (exceptions); a None return is a definitive
+    # "not in db=protein". Rate limiting now lives inside query_entrez_protein.
     record = None
+    last_error = None
     for attempt in range(MAX_RETRIES):
-        entrez_rate_limiter.acquire()
-        record = query_entrez_protein(accession, session)
-        if record:
+        try:
+            record = query_entrez_protein(accession, session)
+            last_error = None
             break
-        if attempt < MAX_RETRIES - 1:
-            wait = RETRY_DELAY * (attempt + 1)  # 2s, 4s, 6s
-            time.sleep(wait)
+        except Exception as e:
+            last_error = e
+            if attempt < MAX_RETRIES - 1:
+                time.sleep(RETRY_DELAY * (attempt + 1))  # 2s, 4s, 6s
 
-    if not record:
+    if record is None and last_error is not None:
+        print(f"[ena] World 4 protein fetch ERROR for {accession}: "
+              f"{type(last_error).__name__}: {last_error}")
+        return {
+            "sample_accession":     accession,
+            "run_accession":        "ERROR",
+            "experiment_accession": "N/A",
+            "species_in_db":        "N/A",
+            "tax_id":               "N/A",
+            "expected_species":     expected_sp or "Not provided",
+            "species_match":        "N/A",
+            "source_database":      f"NCBI Protein query failed "
+                                    f"({type(last_error).__name__}) — not confirmed absent",
+            "library_strategy":     "N/A",
+            "library_layout":       "N/A",
+            "instrument_platform":  "N/A",
+            "instrument_model":     "N/A",
+            "fastq_ftp":            "N/A",
+            "status":               "ERROR",
+            "record_type":          classify_accession(accession),
+            "sequence_length":      "N/A",
+            "molecule_type":        "N/A",
+            "fasta_preview":        "N/A",
+        }
+
+    if record is None:
         return {
             "sample_accession":     accession,
             "run_accession":        "NOT_FOUND",
@@ -1056,42 +1171,48 @@ def fetch_one_refseq_protein(accession: str, expected_species: dict) -> dict:
 def query_entrez_assembly(accession: str, session: requests.Session) -> dict | None:
     """
     Queries NCBI Entrez db=assembly for genome assembly metadata (organism,
-    assembly name/status, FTP path). Returns None if not found.
+    assembly name/status, FTP path).
+
+    Returns None only when NCBI answered and the accession genuinely isn't in
+    db=assembly (empty idlist / empty summary). Transient failures propagate.
+    Both requests (esearch + esummary) now acquire the shared NCBI rate limiter
+    and carry the API key — this path previously acquired the limiter ZERO times
+    and sent no key, so it ran completely uncounted against NCBI's ceiling.
     """
-    try:
-        r = session.get(
-            f"{ENTREZ_BASE}/esearch.fcgi",
-            params={"db": "assembly", "term": accession, "retmode": "json"},
-            timeout=REQUEST_TIMEOUT
-        )
-        r.raise_for_status()
-        ids = r.json().get("esearchresult", {}).get("idlist", [])
-        if not ids:
-            return None
-
-        r2 = session.get(
-            f"{ENTREZ_BASE}/esummary.fcgi",
-            params={"db": "assembly", "id": ids[0], "retmode": "json"},
-            timeout=REQUEST_TIMEOUT
-        )
-        r2.raise_for_status()
-        result_block = r2.json().get("result", {})
-        summary = result_block.get(ids[0], {})
-        if not summary:
-            return None
-
-        return {
-            "accession":        accession,
-            "scientific_name":  summary.get("organism", "N/A"),
-            "tax_id":           summary.get("speciestaxid", "N/A"),
-            "assembly_name":    summary.get("assemblyname", "N/A"),
-            "assembly_status":  summary.get("assemblystatus", "N/A"),
-            "ftp_path":         (summary.get("ftppath_refseq")
-                                  or summary.get("ftppath_genbank") or "N/A"),
-        }
-
-    except Exception:
+    entrez_rate_limiter.acquire()
+    r = session.get(
+        f"{ENTREZ_BASE}/esearch.fcgi",
+        params={"db": "assembly", "term": accession, "retmode": "json",
+                **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})},
+        timeout=REQUEST_TIMEOUT
+    )
+    r.raise_for_status()
+    ids = r.json().get("esearchresult", {}).get("idlist", [])
+    if not ids:
         return None
+
+    entrez_rate_limiter.acquire()
+    r2 = session.get(
+        f"{ENTREZ_BASE}/esummary.fcgi",
+        params={"db": "assembly", "id": ids[0], "retmode": "json",
+                **( {"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})},
+        timeout=REQUEST_TIMEOUT
+    )
+    r2.raise_for_status()
+    result_block = r2.json().get("result", {})
+    summary = result_block.get(ids[0], {})
+    if not summary:
+        return None
+
+    return {
+        "accession":        accession,
+        "scientific_name":  summary.get("organism", "N/A"),
+        "tax_id":           summary.get("speciestaxid", "N/A"),
+        "assembly_name":    summary.get("assemblyname", "N/A"),
+        "assembly_status":  summary.get("assemblystatus", "N/A"),
+        "ftp_path":         (summary.get("ftppath_refseq")
+                              or summary.get("ftppath_genbank") or "N/A"),
+    }
 
 
 def fetch_one_assembly(accession: str, expected_species: dict) -> dict:
@@ -1105,15 +1226,47 @@ def fetch_one_assembly(accession: str, expected_species: dict) -> dict:
     expected_sp = expected_species.get(accession, "")
     session = requests.Session()
 
+    # Retry only transient failures (exceptions); a None return is a definitive
+    # "not in db=assembly". Rate limiting now lives inside query_entrez_assembly.
     record = None
+    last_error = None
     for attempt in range(MAX_RETRIES):
-        record = query_entrez_assembly(accession, session)
-        if record:
+        try:
+            record = query_entrez_assembly(accession, session)
+            last_error = None
             break
-        if attempt < MAX_RETRIES - 1:
-            time.sleep(RETRY_DELAY * (attempt + 1))
+        except Exception as e:
+            last_error = e
+            if attempt < MAX_RETRIES - 1:
+                time.sleep(RETRY_DELAY * (attempt + 1))
 
-    if not record:
+    if record is None and last_error is not None:
+        print(f"[ena] Assembly fetch ERROR for {accession}: "
+              f"{type(last_error).__name__}: {last_error}")
+        return {
+            "sample_accession":     accession,
+            "run_accession":        "ERROR",
+            "experiment_accession": "N/A",
+            "species_in_db":        "N/A",
+            "tax_id":               "N/A",
+            "expected_species":     expected_sp or "Not provided",
+            "species_match":        "N/A",
+            "source_database":      f"NCBI Assembly query failed "
+                                    f"({type(last_error).__name__}) — not confirmed absent",
+            "library_strategy":     "N/A",
+            "library_layout":       "N/A",
+            "instrument_platform":  "N/A",
+            "instrument_model":     "N/A",
+            "fastq_ftp":            "N/A",
+            "status":               "ERROR",
+            "record_type":          classify_accession(accession),
+            "sequence_length":      "N/A",
+            "molecule_type":        "N/A",
+            "fasta_preview":        "N/A",
+            "ftp_path":             "N/A",
+        }
+
+    if record is None:
         return {
             "sample_accession":     accession,
             "run_accession":        "NOT_FOUND",
@@ -1177,50 +1330,54 @@ UNIPROT_BASE = "https://rest.uniprot.org/uniprotkb"
 def query_uniprot(accession: str, session: requests.Session) -> dict | None:
     """
     Queries UniProt REST API for a protein accession.
-    Returns metadata + FASTA sequence. Returns None if not found.
+
+    Returns None only when UniProt genuinely has no such entry (HTTP 404 / 400).
+    Transient failures (timeout, HTTP 429/5xx, malformed JSON) propagate as
+    exceptions so fetch_one_world3() can record ERROR instead of a false
+    NOT_FOUND. UniProt is a separate service from NCBI, with its own rate limits;
+    it is not gated by the NCBI Entrez rate limiter (and the codebase has no
+    dedicated UniProt limiter today — noted in docs/KNOWN_ISSUES.md).
     """
-    try:
-        # Get structured metadata (organism, protein name, sequence length)
-        r = session.get(
-            f"{UNIPROT_BASE}/{accession}.json",
-            timeout=REQUEST_TIMEOUT
-        )
-        if r.status_code == 404:
-            return None
-        r.raise_for_status()
-        data = r.json()
-
-        organism   = data.get("organism", {}).get("scientificName", "N/A")
-        tax_id     = data.get("organism", {}).get("taxonId", "N/A")
-        seq_info   = data.get("sequence", {})
-        seq_length = seq_info.get("length", "N/A")
-        protein_desc = (
-            data.get("proteinDescription", {})
-                .get("recommendedName", {})
-                .get("fullName", {})
-                .get("value", "N/A")
-        )
-
-        # Get the FASTA sequence
-        r2 = session.get(
-            f"{UNIPROT_BASE}/{accession}.fasta",
-            timeout=REQUEST_TIMEOUT
-        )
-        r2.raise_for_status()
-        fasta_text = r2.text.strip()
-
-        return {
-            "accession":        accession,
-            "scientific_name":  organism,
-            "tax_id":           tax_id,
-            "protein_name":     protein_desc,
-            "sequence_length":  seq_length,
-            "fasta_sequence":   fasta_text,
-            "record_type":      "uniprot_protein",
-        }
-
-    except Exception:
+    # Get structured metadata (organism, protein name, sequence length)
+    r = session.get(
+        f"{UNIPROT_BASE}/{accession}.json",
+        timeout=REQUEST_TIMEOUT
+    )
+    if r.status_code in _GENUINE_ABSENT_STATUS:
         return None
+    r.raise_for_status()
+    data = r.json()
+
+    organism   = data.get("organism", {}).get("scientificName", "N/A")
+    tax_id     = data.get("organism", {}).get("taxonId", "N/A")
+    seq_info   = data.get("sequence", {})
+    seq_length = seq_info.get("length", "N/A")
+    protein_desc = (
+        data.get("proteinDescription", {})
+            .get("recommendedName", {})
+            .get("fullName", {})
+            .get("value", "N/A")
+    )
+
+    # Get the FASTA sequence
+    r2 = session.get(
+        f"{UNIPROT_BASE}/{accession}.fasta",
+        timeout=REQUEST_TIMEOUT
+    )
+    if r2.status_code in _GENUINE_ABSENT_STATUS:
+        return None
+    r2.raise_for_status()
+    fasta_text = r2.text.strip()
+
+    return {
+        "accession":        accession,
+        "scientific_name":  organism,
+        "tax_id":           tax_id,
+        "protein_name":     protein_desc,
+        "sequence_length":  seq_length,
+        "fasta_sequence":   fasta_text,
+        "record_type":      "uniprot_protein",
+    }
 
 
 def fetch_one_world3(accession: str, expected_species: dict) -> dict:
@@ -1231,15 +1388,46 @@ def fetch_one_world3(accession: str, expected_species: dict) -> dict:
     expected_sp = expected_species.get(accession, "")
     session = requests.Session()
 
+    # Retry only transient failures (exceptions); a None return is a definitive
+    # "not in UniProt" (a 404/400 from the REST API).
     record = None
+    last_error = None
     for attempt in range(MAX_RETRIES):
-        record = query_uniprot(accession, session)
-        if record:
+        try:
+            record = query_uniprot(accession, session)
+            last_error = None
             break
-        if attempt < MAX_RETRIES - 1:
-            time.sleep(RETRY_DELAY)
+        except Exception as e:
+            last_error = e
+            if attempt < MAX_RETRIES - 1:
+                time.sleep(RETRY_DELAY * (attempt + 1))
 
-    if not record:
+    if record is None and last_error is not None:
+        print(f"[ena] World 3 UniProt fetch ERROR for {accession}: "
+              f"{type(last_error).__name__}: {last_error}")
+        return {
+            "sample_accession":     accession,
+            "run_accession":        "ERROR",
+            "experiment_accession": "N/A",
+            "species_in_db":        "N/A",
+            "tax_id":               "N/A",
+            "expected_species":     expected_sp or "Not provided",
+            "species_match":        "N/A",
+            "source_database":      f"UniProt query failed "
+                                    f"({type(last_error).__name__}) — not confirmed absent",
+            "library_strategy":     "N/A",
+            "library_layout":       "N/A",
+            "instrument_platform":  "N/A",
+            "instrument_model":     "N/A",
+            "fastq_ftp":            "N/A",
+            "status":               "ERROR",
+            "record_type":          "uniprot_protein",
+            "sequence_length":      "N/A",
+            "molecule_type":        "protein",
+            "fasta_preview":        "N/A",
+        }
+
+    if record is None:
         return {
             "sample_accession":     accession,
             "run_accession":        "NOT_FOUND",
@@ -1309,24 +1497,63 @@ def fetch_one(accession: str, expected_species: dict,
     expected_sp = expected_species.get(accession, "")
     raw_records = None
     source_db   = None
+    confirmed_absent = False
+    last_error  = None
 
     for attempt in range(MAX_RETRIES):
-        raw_records = query_ena(accession, session)
+        attempt_had_error = False
+        # Try ENA → NCBI SRA → DDBJ. A query returning None means that database
+        # gave a clean "not here"; a query raising means it failed transiently.
+        # We keep falling through to the next database either way, but track
+        # whether anything errored so we don't mistake an unreachable database
+        # for a confirmed absence.
+        for query_fn, name in ((query_ena, "ENA"), (query_ncbi, "NCBI SRA"), (query_ddbj, "DDBJ")):
+            try:
+                raw_records = query_fn(accession, session)
+            except Exception as e:
+                attempt_had_error = True
+                last_error = e
+                print(f"[ena] World 1 {name} query error for {accession}: "
+                      f"{type(e).__name__}: {e}")
+                raw_records = None
+            if raw_records:
+                source_db = name
+                break
         if raw_records:
-            source_db = "ENA"
             break
-        raw_records = query_ncbi(accession, session)
-        if raw_records:
-            source_db = "NCBI SRA"
-            break
-        raw_records = query_ddbj(accession, session)
-        if raw_records:
-            source_db = "DDBJ"
+        if not attempt_had_error:
+            # Every database answered cleanly and none had it — a retry can't
+            # change that, so stop now and record a genuine NOT_FOUND.
+            confirmed_absent = True
             break
         if attempt < MAX_RETRIES - 1:
             time.sleep(RETRY_DELAY)
 
-    # Not found in any database
+    # Transient failures that never resolved — do NOT call this NOT_FOUND (the
+    # job #10 mislabel). We never got a clean "not here" from every database.
+    if not raw_records and not confirmed_absent:
+        print(f"[ena] World 1 fetch ERROR for {accession}: "
+              f"{type(last_error).__name__}: {last_error}")
+        return [{
+            "sample_accession":     accession,
+            "run_accession":        "ERROR",
+            "experiment_accession": "N/A",
+            "species_in_db":        "N/A",
+            "tax_id":               "N/A",
+            "expected_species":     expected_sp or "Not provided",
+            "species_match":        "N/A",
+            "source_database":      f"ENA/NCBI/DDBJ query failed "
+                                    f"({type(last_error).__name__}) — not confirmed absent",
+            "library_strategy":     "N/A",
+            "library_layout":       "N/A",
+            "instrument_platform":  "N/A",
+            "instrument_model":     "N/A",
+            "fastq_ftp":            "N/A",
+            "status":               "ERROR",
+            "record_type":          classify_accession(accession),
+        }]
+
+    # Not found in any database (all gave a clean negative answer)
     if not raw_records:
         return [{
             "sample_accession":     accession,
