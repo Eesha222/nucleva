@@ -267,7 +267,7 @@ Ensembl's FTP server has been intermittently unreliable when accessed from Galax
 
 ## Current Status
 
-*Last updated 2026-07-06, during Phase 1 engineering work — see `PHASE1_BRIEF.md`.*
+*Last updated 2026-07-24 — see `CHANGELOG.md`. Earlier dated notes below are from prior Phase 1 engineering work; see `PHASE1_BRIEF.md`.*
 
 | Phase | Component | Status |
 |---|---|---|
@@ -276,6 +276,7 @@ Ensembl's FTP server has been intermittently unreliable when accessed from Galax
 | Phase 1 | Species verification (World 1/2/3) | ✅ Built and tested |
 | Phase 1 | FASTA output (World 2/3) | ✅ Built and tested — blank-line-between-records bug fixed 2026-07-03 (Task 0), see `CHANGELOG.md` |
 | Phase 1 | Global NCBI Entrez rate limiter (`rate_limiter.py`) | ✅ Built 2026-07-04 (Task 1, Stage 3) — also fixes a pre-existing bug where the CLI never used its full 10/sec allowance even with an API key configured |
+| Phase 1 | Fetch reliability — transient failures (rate-limit / timeout / 5xx) no longer mislabeled as `NOT_FOUND`; NCBI Entrez rate limiter now counted per outbound request (with API key) across World 1/2/4 + Assembly | ✅ Fixed and verified 2026-07-24 — job #10 re-run **196 → 0** false not-found (now 2000/2000); live at-scale before/after on protein & assembly. See `CHANGELOG.md` and `docs/KNOWN_ISSUES.md` K-032 |
 | Phase 1 | Accession classification coverage fixes — SRA Study (SRP/ERP/DRP) + `AC_` prefix pattern gaps (Fix 1); RefSeq protein World 4 + Assembly metadata-only routing (Fix 2) | ✅ Fixed and verified 2026-07-05, see `CHANGELOG.md` and `docs/KNOWN_ISSUES.md` K-017/K-018 |
 | Phase 1 | Task 2 — stress-test classification against real, messy files sourced from published papers | 🔲 **Not started.** A 27-accession *synthetic coverage fixture* (one clean example per documented category, hand-built to check pattern/routing coverage) was tested 2026-07-05 and is what found Fix 1/Fix 2 above — this is groundwork for Task 2, not Task 2 itself. No real messy paper files (merged headers, embedded-in-prose accessions, scanned PDFs, non-English headers, etc.) have been sourced or run yet. See `PHASE1_BRIEF.md` Task 2. |
 | Phase 2 | Galaxy bridge (`galaxy_bridge.py`) | ⚠️ Built, not fully verified end-to-end — deliberately excluded from beta (Task 3) |
@@ -285,7 +286,7 @@ Ensembl's FTP server has been intermittently unreliable when accessed from Galax
 | Phase 3 | Web app — Real database fetch (ENA/NCBI/DDBJ/Entrez/UniProt calls) | ✅ Built and verified 2026-07-04 (Task 1, Stage 3) |
 | Phase 3 | Web app — Output files, download endpoint, trial limit | ✅ Built and verified 2026-07-04 (Task 1, Stage 4) — **Task 1 complete** |
 | Phase 3 | Web app — Galaxy integration as API endpoint | 🔲 Deferred — Task 4, after beta |
-| Phase 3 | Web app — Frontend UI | 🔲 Deferred — Day 6, after beta |
+| Phase 3 | Web app — Frontend UI | ✅ Built 2026-07-24 (demo frontend) — single-page signup → verify → login → upload → live job status → Excel/FASTA download, served at `/` alongside `/docs`; full flow verified end-to-end in a real browser |
 
 > **Correction (2026-07-03):** the rows above previously read "✅ Day 1/2/3 complete" for all of Phase 3, including pipeline integration and job tracking. That was inaccurate — as of the start of Phase 0 work, no FastAPI app, database, auth, or job tracking existed anywhere in this project; only a Streamlit dashboard (`app.py`) with hardcoded placeholder data. `CLAUDE.md` already carried a more accurate note ("Phase 3 (foundation only)... the server (main.py) and any frontend do not exist yet"). The Foundation and Authentication rows above are now genuinely built, verified with automated tests and a live running server — see `CHANGELOG.md`. Task 1 is being completed in 4 stages; see `PHASE0_BRIEF.md` for the breakdown.
 >
