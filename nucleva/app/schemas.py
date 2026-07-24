@@ -30,6 +30,15 @@ class SignupResponse(BaseModel):
     verification_link: str | None = None
 
 
+class ResendVerificationRequest(BaseModel):
+    # Same shape as login on purpose: resending the verification link requires
+    # proving ownership with the correct password, because in beta the link is
+    # returned in the response body. Email alone must never be enough, or anyone
+    # could pull an unverified account's activation link and take it over.
+    email: EmailStr
+    password: str
+
+
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str

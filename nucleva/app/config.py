@@ -67,6 +67,19 @@ INVITE_CODES: set = set(_cfg.get("invite_codes", []))
 # convenient in-response token for iterating without a mail server.
 DEV_MODE: bool = _cfg.get("dev_mode", False)
 
+# Beta self-service email verification. When true, POST /auth/signup returns the
+# verification link in its response so the frontend can display it once, right
+# after signup (see nucleva/app/static/index.html). This is a DELIBERATE product
+# decision for the invite-gated beta, which has no mail server wired up yet: an
+# operator-relayed, out-of-band token (the DEV_MODE=False path) is the right
+# posture for a public launch, but not usable for a hands-on beta where testers
+# self-verify. It is a distinct, explicitly-named flag rather than a reuse of
+# DEV_MODE precisely so this intent is legible: production stays secure by
+# default (both flags false -> no token ever returned to a client, per K-022),
+# and enabling self-serve verification is an auditable, documented choice made
+# per-deployment in config.json. See docs/DECISIONS.md and docs/KNOWN_ISSUES.md.
+BETA_SELF_SERVE_VERIFICATION: bool = _cfg.get("beta_self_serve_verification", False)
+
 DATABASE_URL = f"sqlite:///{DB_PATH}"
 
 UPLOADS_DIR.mkdir(exist_ok=True)

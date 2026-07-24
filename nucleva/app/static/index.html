@@ -1,0 +1,988 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Nucleva</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='5' fill='%230B6E76'/><path d='M7 3c0 4 10 6 10 10M17 3c0 4-10 6-10 10M7 21c0-4 10-6 10-10M17 21c0-4-10-6-10-10' fill='none' stroke='white' stroke-width='2' stroke-linecap='round'/></svg>" />
+<style>
+  /* ── Design tokens ─────────────────────────────────────────────────────── */
+  :root {
+    --paper:      #F3F6F5;
+    --surface:    #FFFFFF;
+    --surface-2:  #EEF3F2;
+    --ink:        #0C1719;
+    --muted:      #57696A;
+    --faint:      #859898;
+    --border:     #E0E7E5;
+    --accent:     #0B6E76;
+    --accent-ink: #FFFFFF;
+    --accent-2:   #17A2B0;
+    --accent-wash:#E4F0EF;
+
+    --ok:      #1B8F52;
+    --ok-wash: #E4F1E9;
+    --warn:      #B5730A;
+    --warn-wash: #F6ECDA;
+    --err:      #C24236;
+    --err-wash: #F6E3E1;
+    --neutral:      #647576;
+    --neutral-wash: #EAEFEE;
+
+    --shadow: 0 1px 2px rgba(12,23,25,.04), 0 6px 20px rgba(12,23,25,.06);
+    --shadow-lift: 0 2px 4px rgba(12,23,25,.06), 0 14px 40px rgba(12,23,25,.10);
+
+    --radius: 12px;
+    --radius-sm: 8px;
+
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: "SF Mono", ui-monospace, "JetBrains Mono", "Roboto Mono", Menlo, Consolas, monospace;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper:      #0A1214;
+      --surface:    #10191B;
+      --surface-2:  #16211F;
+      --ink:        #E8EFEE;
+      --muted:      #9DB0AF;
+      --border:     #21302F;
+      --accent:     #2FA6AC;
+      --accent-ink: #04191A;
+      --accent-2:   #4FD0D8;
+      --accent-wash:#12292A;
+
+      --ok:      #3FBE77;
+      --ok-wash: #12241A;
+      --warn:      #D9962F;
+      --warn-wash: #2A2011;
+      --err:      #E36A5E;
+      --err-wash: #2A1614;
+      --neutral:      #8FA1A0;
+      --neutral-wash: #1A2523;
+
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 26px rgba(0,0,0,.4);
+      --shadow-lift: 0 2px 4px rgba(0,0,0,.35), 0 16px 48px rgba(0,0,0,.5);
+    }
+  }
+  /* Explicit toggle wins over the OS media query, in both directions. */
+  :root[data-theme="light"] {
+    --paper:#F3F6F5; --surface:#FFFFFF; --surface-2:#EEF3F2; --ink:#0C1719;
+    --muted:#57696A; --border:#E0E7E5; --accent:#0B6E76; --accent-ink:#FFFFFF;
+    --accent-2:#17A2B0; --accent-wash:#E4F0EF;
+    --ok:#1B8F52; --ok-wash:#E4F1E9; --warn:#B5730A; --warn-wash:#F6ECDA;
+    --err:#C24236; --err-wash:#F6E3E1; --neutral:#647576; --neutral-wash:#EAEFEE;
+    --shadow:0 1px 2px rgba(12,23,25,.04),0 6px 20px rgba(12,23,25,.06);
+    --shadow-lift:0 2px 4px rgba(12,23,25,.06),0 14px 40px rgba(12,23,25,.10);
+  }
+  :root[data-theme="dark"] {
+    --paper:#0A1214; --surface:#10191B; --surface-2:#16211F; --ink:#E8EFEE;
+    --muted:#9DB0AF; --border:#21302F; --accent:#2FA6AC; --accent-ink:#04191A;
+    --accent-2:#4FD0D8; --accent-wash:#12292A;
+    --ok:#3FBE77; --ok-wash:#12241A; --warn:#D9962F; --warn-wash:#2A2011;
+    --err:#E36A5E; --err-wash:#2A1614; --neutral:#8FA1A0; --neutral-wash:#1A2523;
+    --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 26px rgba(0,0,0,.4);
+    --shadow-lift:0 2px 4px rgba(0,0,0,.35),0 16px 48px rgba(0,0,0,.5);
+  }
+
+  /* ── Reset / base ──────────────────────────────────────────────────────── */
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: var(--sans);
+    background: var(--paper);
+    color: var(--ink);
+    font-size: 15px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  h1, h2, h3 { margin: 0; text-wrap: balance; letter-spacing: -0.01em; }
+  p { margin: 0; }
+  a { color: var(--accent-2); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button { font-family: inherit; }
+  :focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; border-radius: 4px; }
+
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .num  { font-variant-numeric: tabular-nums; }
+
+  /* ── Top bar ───────────────────────────────────────────────────────────── */
+  .topbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; align-items: center; gap: 16px;
+    padding: 14px 22px;
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    backdrop-filter: saturate(140%) blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .brand .mark {
+    width: 30px; height: 30px; flex: none;
+    display: grid; place-items: center;
+    border-radius: 8px;
+    background: linear-gradient(150deg, var(--accent), var(--accent-2));
+    color: #fff; box-shadow: var(--shadow);
+  }
+  .brand .mark svg { width: 18px; height: 18px; display: block; }
+  .brand .name { font-weight: 650; font-size: 17px; letter-spacing: -0.02em; }
+  .brand .name b { color: var(--accent); font-weight: 650; }
+
+  .seq {
+    flex: 1 1 auto; overflow: hidden; white-space: nowrap;
+    font-family: var(--mono); font-size: 12px; letter-spacing: 3px;
+    color: var(--faint); opacity: .5; user-select: none;
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
+            mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
+  }
+  .topbar .right { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+  .iconbtn {
+    display: grid; place-items: center;
+    width: 34px; height: 34px; border-radius: 8px;
+    background: transparent; border: 1px solid var(--border); color: var(--muted);
+    cursor: pointer; transition: background .15s, color .15s;
+  }
+  .iconbtn:hover { background: var(--surface-2); color: var(--ink); }
+  .iconbtn svg { width: 17px; height: 17px; }
+  .theme-dark-only { display: none; }
+  :root[data-theme="dark"] .theme-dark-only { display: block; }
+  :root[data-theme="dark"] .theme-light-only { display: none; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .theme-dark-only { display: block; }
+    :root:not([data-theme="light"]) .theme-light-only { display: none; }
+  }
+
+  /* ── Layout shells ─────────────────────────────────────────────────────── */
+  main { padding: 40px 22px 72px; }
+  .auth-shell { max-width: 468px; margin: 0 auto; }
+  .dash-shell { max-width: 1080px; margin: 0 auto; }
+
+  /* ── Step rail ─────────────────────────────────────────────────────────── */
+  .rail { display: flex; align-items: flex-start; margin: 6px 0 26px; }
+  .rail .step { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 7px; position: relative; }
+  .rail .step::before, .rail .step::after {
+    content: ""; position: absolute; top: 13px; height: 2px; background: var(--border);
+  }
+  .rail .step::before { left: 0; right: 50%; }
+  .rail .step::after  { left: 50%; right: 0; }
+  .rail .step:first-child::before, .rail .step:last-child::after { display: none; }
+  .rail .dot {
+    width: 28px; height: 28px; border-radius: 50%; z-index: 1;
+    display: grid; place-items: center; font-size: 12.5px; font-weight: 600;
+    background: var(--surface); border: 2px solid var(--border); color: var(--muted);
+    transition: all .25s;
+  }
+  .rail .label { font-size: 11.5px; color: var(--faint); letter-spacing: .02em; font-weight: 550; }
+  .rail .step[data-state="done"] .dot { background: var(--accent-wash); border-color: var(--accent); color: var(--accent); }
+  .rail .step[data-state="done"]::before, .rail .step[data-state="done"]::after { background: var(--accent); }
+  .rail .step[data-state="active"] .dot { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); box-shadow: 0 0 0 4px var(--accent-wash); }
+  .rail .step[data-state="active"] .label { color: var(--ink); }
+  .rail .step[data-state="done"] .label { color: var(--muted); }
+
+  /* ── Cards ─────────────────────────────────────────────────────────────── */
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); box-shadow: var(--shadow);
+    padding: 26px;
+  }
+  .card + .card { margin-top: 18px; }
+  .card h2 { font-size: 20px; font-weight: 640; }
+  .card .sub { color: var(--muted); font-size: 14px; margin-top: 6px; }
+  .eyebrow {
+    font-family: var(--mono); font-size: 11px; letter-spacing: .14em;
+    text-transform: uppercase; color: var(--accent); font-weight: 600; margin-bottom: 10px;
+  }
+
+  /* ── Forms ─────────────────────────────────────────────────────────────── */
+  .field { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; }
+  .field label { font-size: 13px; font-weight: 560; color: var(--ink); }
+  .field .hint { font-size: 12px; color: var(--faint); }
+  input[type=email], input[type=password], input[type=text] {
+    font-family: var(--sans); font-size: 15px;
+    padding: 11px 13px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+    transition: border-color .15s, box-shadow .15s;
+  }
+  input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
+  input::placeholder { color: var(--faint); }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    font-size: 15px; font-weight: 580; padding: 11px 18px;
+    border-radius: var(--radius-sm); border: 1px solid transparent; cursor: pointer;
+    transition: transform .06s ease, background .15s, box-shadow .15s, opacity .15s;
+  }
+  .btn:active { transform: translateY(1px); }
+  .btn-primary { background: var(--accent); color: var(--accent-ink); box-shadow: var(--shadow); }
+  .btn-primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
+  .btn-ghost { background: transparent; color: var(--ink); border-color: var(--border); }
+  .btn-ghost:hover { background: var(--surface-2); }
+  .btn-block { width: 100%; margin-top: 22px; }
+  .btn:disabled { opacity: .55; cursor: not-allowed; }
+  .btn .spinner { width: 15px; height: 15px; border-radius: 50%;
+    border: 2px solid color-mix(in srgb, currentColor 35%, transparent); border-top-color: currentColor;
+    animation: spin .6s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .switch-line { text-align: center; margin-top: 18px; font-size: 14px; color: var(--muted); }
+  .linkbtn { background: none; border: none; padding: 0; color: var(--accent-2); font-weight: 560;
+    font-size: inherit; cursor: pointer; }
+  .linkbtn:hover { text-decoration: underline; }
+
+  /* Collapsible invite row */
+  details.invite { margin-top: 16px; }
+  details.invite summary { cursor: pointer; font-size: 13px; color: var(--muted); list-style: none; }
+  details.invite summary::-webkit-details-marker { display: none; }
+  details.invite summary::before { content: "＋ "; color: var(--accent-2); }
+  details.invite[open] summary::before { content: "－ "; }
+
+  /* ── Alerts ────────────────────────────────────────────────────────────── */
+  .alert { margin-top: 16px; padding: 11px 14px; border-radius: var(--radius-sm);
+    font-size: 13.5px; display: flex; gap: 9px; align-items: flex-start; }
+  .alert svg { width: 16px; height: 16px; flex: none; margin-top: 1px; }
+  .alert-err { background: var(--err-wash); color: var(--err); border: 1px solid color-mix(in srgb, var(--err) 25%, transparent); }
+  .alert-ok  { background: var(--ok-wash);  color: var(--ok);  border: 1px solid color-mix(in srgb, var(--ok) 25%, transparent); }
+  [hidden] { display: none !important; }
+
+  /* ── Verification card ─────────────────────────────────────────────────── */
+  .verify-note {
+    display: flex; gap: 11px; padding: 13px 15px; margin-top: 4px;
+    background: var(--warn-wash); border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+    border-radius: var(--radius-sm); font-size: 13px; color: color-mix(in srgb, var(--warn) 80%, var(--ink));
+  }
+  .verify-note svg { width: 17px; height: 17px; flex: none; color: var(--warn); margin-top: 1px; }
+  .token-box {
+    margin-top: 16px; padding: 14px; border: 1px dashed var(--border);
+    border-radius: var(--radius-sm); background: var(--surface-2);
+  }
+  .token-box .cap { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
+  .token-box .val { font-family: var(--mono); font-size: 12.5px; word-break: break-all; margin-top: 7px; color: var(--ink); }
+
+  /* ── Dashboard ─────────────────────────────────────────────────────────── */
+  .dash-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
+  .dash-head h1 { font-size: 23px; font-weight: 660; }
+  .dash-head .who { color: var(--muted); font-size: 14px; margin-top: 3px; }
+  .dash-head .who b { color: var(--ink); font-weight: 580; }
+  .grid { display: grid; grid-template-columns: 340px 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+
+  /* Trial meter */
+  .meter-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; color: var(--muted); }
+  .meter-row .big { font-size: 15px; color: var(--ink); font-weight: 580; }
+  .meter { height: 8px; border-radius: 99px; background: var(--surface-2); margin-top: 9px; overflow: hidden; }
+  .meter > span { display: block; height: 100%; border-radius: 99px;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .4s ease; }
+
+  /* Dropzone */
+  .drop {
+    margin-top: 4px; border: 1.5px dashed var(--border); border-radius: var(--radius-sm);
+    padding: 26px 16px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  .drop:hover, .drop.over { border-color: var(--accent); background: var(--accent-wash); }
+  .drop svg { width: 26px; height: 26px; color: var(--accent); }
+  .drop .big { font-weight: 570; margin-top: 8px; font-size: 14px; }
+  .drop .small { font-size: 12px; color: var(--faint); margin-top: 4px; }
+  .drop .chosen { font-family: var(--mono); font-size: 12.5px; color: var(--accent); margin-top: 8px; word-break: break-all; }
+
+  /* Jobs */
+  .jobs-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+  .jobs-head h2 { font-size: 17px; font-weight: 620; }
+  .refresh { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+  .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 var(--ok); }
+  .live-dot.on { animation: pulse 1.6s infinite; }
+  @keyframes pulse { 0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--ok) 55%,transparent);} 70%{box-shadow:0 0 0 6px transparent;} 100%{box-shadow:0 0 0 0 transparent;} }
+
+  .empty { text-align: center; padding: 40px 12px; color: var(--faint); }
+  .empty svg { width: 34px; height: 34px; opacity: .6; }
+  .empty p { margin-top: 10px; font-size: 14px; }
+
+  .job {
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 15px 16px 15px 18px; margin-top: 12px; position: relative; overflow: hidden;
+    background: var(--surface);
+  }
+  .job::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--neutral); }
+  .job[data-s="running"]::before  { background: var(--warn); }
+  .job[data-s="queued"]::before    { background: var(--neutral); }
+  .job[data-s="completed"]::before { background: var(--ok); }
+  .job[data-s="partial"]::before   { background: var(--warn); }
+  .job[data-s="failed"]::before    { background: var(--err); }
+
+  .job-top { display: flex; align-items: center; gap: 12px; }
+  .job-name { font-weight: 570; font-size: 14.5px; word-break: break-all; flex: 1; min-width: 0; }
+  .job-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+  .job-meta .mono { color: var(--ink); }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; flex: none;
+    font-size: 11.5px; font-weight: 600; letter-spacing: .02em; padding: 4px 10px; border-radius: 99px;
+    text-transform: capitalize;
+  }
+  .pill .pd { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .pill[data-s="queued"]    { background: var(--neutral-wash); color: var(--neutral); }
+  .pill[data-s="running"]   { background: var(--warn-wash); color: var(--warn); }
+  .pill[data-s="completed"] { background: var(--ok-wash); color: var(--ok); }
+  .pill[data-s="partial"]   { background: var(--warn-wash); color: var(--warn); }
+  .pill[data-s="failed"]    { background: var(--err-wash); color: var(--err); }
+  .pill[data-s="running"] .pd { animation: blink 1.2s infinite; }
+  @keyframes blink { 50% { opacity: .3; } }
+
+  .job-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
+  .btn-sm { font-size: 13px; padding: 7px 13px; }
+  .btn-sm svg { width: 14px; height: 14px; }
+  .detail-toggle { margin-left: auto; align-self: center; font-size: 12.5px; color: var(--accent-2);
+    background: none; border: none; cursor: pointer; }
+  .detail-toggle:hover { text-decoration: underline; }
+
+  .job-detail { margin-top: 13px; padding-top: 13px; border-top: 1px solid var(--border); }
+  .stat-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .stat { flex: 1; min-width: 74px; background: var(--surface-2); border-radius: 8px; padding: 9px 11px; }
+  .stat .n { font-size: 18px; font-weight: 640; font-variant-numeric: tabular-nums; }
+  .stat .l { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin-top: 1px; }
+  .stat.ok  .n { color: var(--ok); }
+  .stat.na  .n { color: var(--warn); }
+  .stat.er  .n { color: var(--err); }
+  .acc-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; max-height: 168px; overflow: auto; }
+  .acc {
+    display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 11.5px;
+    padding: 3px 8px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border);
+  }
+  .acc .d { width: 6px; height: 6px; border-radius: 50%; }
+  .acc .d.found { background: var(--ok); }
+  .acc .d.not_found { background: var(--warn); }
+  .acc .d.error { background: var(--err); }
+  .acc .d.queued, .acc .d.running { background: var(--neutral); }
+  .status-detail { margin-top: 10px; font-size: 12.5px; color: var(--err); }
+
+  /* Toast */
+  #toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(20px);
+    background: var(--ink); color: var(--paper); padding: 11px 18px; border-radius: 10px;
+    font-size: 13.5px; box-shadow: var(--shadow-lift); opacity: 0; pointer-events: none;
+    transition: opacity .25s, transform .25s; max-width: 90vw; z-index: 50; }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #toast.err { background: var(--err); color: #fff; }
+
+  .fade { animation: fade .3s ease; }
+  @keyframes fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+  }
+
+  footer { text-align: center; color: var(--faint); font-size: 12px; padding: 18px; }
+  footer a { color: var(--faint); }
+</style>
+</head>
+<body>
+  <!-- ── Top bar ─────────────────────────────────────────────────────────── -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M7 3c0 4 10 6 10 10M17 3c0 4-10 6-10 10M7 21c0-4 10-6 10-10M17 21c0-4-10-6-10-10"/>
+          <path d="M8.5 6.5h7M8.5 17.5h7M7.5 10h9M7.5 14h9" stroke-width="1.3"/>
+        </svg>
+      </span>
+      <span class="name">Nucle<b>va</b></span>
+    </div>
+    <div class="seq" aria-hidden="true" id="seqStrip"></div>
+    <div class="right">
+      <button class="iconbtn" id="themeBtn" title="Toggle light / dark" aria-label="Toggle light or dark theme">
+        <svg class="theme-light-only" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <svg class="theme-dark-only" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      </button>
+      <button class="btn btn-ghost btn-sm" id="logoutBtn" hidden>Log out</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- ── Auth flow ─────────────────────────────────────────────────────── -->
+    <div class="auth-shell" id="authView">
+      <nav class="rail" id="rail" aria-label="Progress">
+        <div class="step" data-step="signup"><span class="dot">1</span><span class="label">Sign up</span></div>
+        <div class="step" data-step="verify"><span class="dot">2</span><span class="label">Verify</span></div>
+        <div class="step" data-step="login"><span class="dot">3</span><span class="label">Log in</span></div>
+        <div class="step" data-step="run"><span class="dot">4</span><span class="label">Run</span></div>
+      </nav>
+
+      <!-- Signup -->
+      <section class="card" id="panelSignup">
+        <div class="eyebrow">Create account</div>
+        <h2>Start analyzing sequences</h2>
+        <p class="sub">Turn a list of nucleotide accessions into curated Excel &amp; FASTA output. Create an account to run your first job.</p>
+        <form id="signupForm" novalidate>
+          <div class="field">
+            <label for="su-email">Email</label>
+            <input id="su-email" type="email" autocomplete="email" placeholder="you@lab.edu" required />
+          </div>
+          <div class="field">
+            <label for="su-pass">Password</label>
+            <input id="su-pass" type="password" autocomplete="new-password" placeholder="At least 8 characters" required />
+            <span class="hint">Minimum 8 characters.</span>
+          </div>
+          <details class="invite">
+            <summary>I have an invite code</summary>
+            <div class="field">
+              <label for="su-invite">Invite code</label>
+              <input id="su-invite" type="text" autocomplete="off" placeholder="Optional — only if you were given one" />
+            </div>
+          </details>
+          <div class="alert alert-err" id="signupErr" hidden></div>
+          <button class="btn btn-primary btn-block" type="submit" id="signupBtn">Create account</button>
+        </form>
+        <p class="switch-line">Already have an account? <button class="linkbtn" data-go="login">Log in</button></p>
+      </section>
+
+      <!-- Verify -->
+      <section class="card" id="panelVerify" hidden>
+        <div class="eyebrow">Step 2 · Verify email</div>
+        <h2>Confirm your email</h2>
+        <p class="sub" id="verifyLede">Your account is created. Verify your email address to activate it.</p>
+
+        <div class="verify-note" id="betaNote">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+          <span>In production this link is sent to your inbox by email. Email delivery isn’t enabled for the invite-only beta yet, so your one-time verification link is shown here instead.</span>
+        </div>
+
+        <div class="token-box" id="tokenBox" hidden>
+          <span class="cap">Your verification link</span>
+          <div class="val" id="tokenVal"></div>
+        </div>
+
+        <div class="alert alert-err" id="verifyErr" hidden></div>
+        <div class="alert alert-ok" id="verifyOk" hidden></div>
+        <button class="btn btn-primary btn-block" id="verifyBtn">Verify email now</button>
+        <p class="switch-line"><button class="linkbtn" data-go="login">Skip to log in</button></p>
+      </section>
+
+      <!-- Login -->
+      <section class="card" id="panelLogin" hidden>
+        <div class="eyebrow">Welcome back</div>
+        <h2>Log in to Nucleva</h2>
+        <p class="sub">Enter your credentials to reach your dashboard and job history.</p>
+        <form id="loginForm" novalidate>
+          <div class="field">
+            <label for="li-email">Email</label>
+            <input id="li-email" type="email" autocomplete="email" placeholder="you@lab.edu" required />
+          </div>
+          <div class="field">
+            <label for="li-pass">Password</label>
+            <input id="li-pass" type="password" autocomplete="current-password" placeholder="Your password" required />
+          </div>
+          <div class="alert alert-err" id="loginErr" hidden></div>
+          <p class="switch-line" id="resendRow" hidden>Haven’t verified your email yet? <button type="button" class="linkbtn" id="resendBtn">Resend verification link</button></p>
+          <button class="btn btn-primary btn-block" type="submit" id="loginBtn">Log in</button>
+        </form>
+        <p class="switch-line">New here? <button class="linkbtn" data-go="signup">Create an account</button></p>
+      </section>
+    </div>
+
+    <!-- ── Dashboard ─────────────────────────────────────────────────────── -->
+    <div class="dash-shell" id="dashView" hidden>
+      <div class="dash-head">
+        <div>
+          <h1>Your workspace</h1>
+          <p class="who">Signed in as <b id="whoEmail">—</b></p>
+        </div>
+      </div>
+
+      <div class="grid">
+        <div>
+          <!-- Trial / account -->
+          <section class="card">
+            <div class="eyebrow">Account</div>
+            <div class="meter-row">
+              <span>Trial runs used</span>
+              <span class="big"><span id="trialUsed">0</span> / <span id="trialLimit">0</span></span>
+            </div>
+            <div class="meter"><span id="trialBar" style="width:0%"></span></div>
+            <p class="sub" id="trialNote" style="margin-top:12px">Each submitted file that runs to fetching counts as one trial run.</p>
+          </section>
+
+          <!-- Upload -->
+          <section class="card">
+            <div class="eyebrow">New job</div>
+            <h2 style="font-size:17px">Upload accession list</h2>
+            <p class="sub">A spreadsheet, document, or text file listing nucleotide/assembly/protein accessions.</p>
+            <form id="uploadForm">
+              <div class="drop" id="drop" role="button" tabindex="0" aria-label="Choose a file or drag it here">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+                <div class="big">Choose a file or drag it here</div>
+                <div class="small">.xlsx .xls .csv .tsv .ods .docx .pdf .txt · up to 5 MB</div>
+                <div class="chosen" id="chosen" hidden></div>
+              </div>
+              <input id="fileInput" type="file" accept=".xlsx,.xls,.csv,.tsv,.ods,.docx,.pdf,.txt" hidden />
+              <div class="alert alert-err" id="uploadErr" hidden></div>
+              <button class="btn btn-primary btn-block" type="submit" id="uploadBtn" disabled>Submit job</button>
+            </form>
+          </section>
+        </div>
+
+        <!-- Jobs -->
+        <section class="card">
+          <div class="jobs-head">
+            <h2>Jobs</h2>
+            <span class="refresh"><span class="live-dot" id="liveDot"></span><span id="liveText">Idle</span></span>
+          </div>
+          <div id="jobsEmpty" class="empty">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+            <p>No jobs yet. Upload an accession list to run your first analysis.</p>
+          </div>
+          <div id="jobsList"></div>
+        </section>
+      </div>
+      <footer>Nucleva · invite-only beta · <a href="/docs">API reference</a></footer>
+    </div>
+  </main>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  "use strict";
+
+  // ── State ────────────────────────────────────────────────────────────────
+  const TOKEN_KEY = "nucleva_token";
+  let token = sessionStorage.getItem(TOKEN_KEY) || null;
+  let pollTimer = null;
+  const expanded = new Set();   // job ids whose detail panel is open
+  const detailCache = {};       // jobId -> full JobOut
+
+  const $ = (id) => document.getElementById(id);
+  const ACTIVE = new Set(["queued", "running"]);
+
+  // ── Theme ────────────────────────────────────────────────────────────────
+  const savedTheme = localStorage.getItem("nucleva_theme");
+  if (savedTheme) document.documentElement.setAttribute("data-theme", savedTheme);
+  $("themeBtn").addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme");
+    const isDark = cur ? cur === "dark"
+      : window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const next = isDark ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    localStorage.setItem("nucleva_theme", next);
+  });
+
+  // Ambient ACGT strip in the top bar
+  (() => {
+    const bases = "ATCG";
+    let s = "";
+    for (let i = 0; i < 240; i++) s += bases[(i * 7 + (i >> 1)) % 4];
+    $("seqStrip").textContent = s.replace(/(.{4})/g, "$1 ");
+  })();
+
+  // ── HTTP helper ──────────────────────────────────────────────────────────
+  function errText(detail) {
+    if (Array.isArray(detail)) return detail.map((d) => d.msg || JSON.stringify(d)).join("; ");
+    if (typeof detail === "string") return detail;
+    return "Something went wrong. Please try again.";
+  }
+  async function api(path, { method = "GET", body = null, form = false, auth = false } = {}) {
+    const headers = {};
+    if (auth && token) headers["Authorization"] = "Bearer " + token;
+    let payload = null;
+    if (form) { payload = body; }
+    else if (body != null) { headers["Content-Type"] = "application/json"; payload = JSON.stringify(body); }
+    const res = await fetch(path, { method, headers, body: payload });
+    let data = null;
+    try { data = await res.json(); } catch (_) { data = null; }
+    if (!res.ok) {
+      if (res.status === 401 && auth) { doLogout(true); }
+      const err = new Error(errText(data && data.detail));
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  // ── UI helpers ───────────────────────────────────────────────────────────
+  function showErr(el, msg) { el.innerHTML =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><span>' +
+    escapeHtml(msg) + "</span>"; el.hidden = false; }
+  function hide(el) { el.hidden = true; }
+  function busy(btn, on, labelWhenBusy) {
+    if (on) { btn.dataset.label = btn.innerHTML; btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span>' + (labelWhenBusy || "Working…"); }
+    else { btn.disabled = false; if (btn.dataset.label) btn.innerHTML = btn.dataset.label; }
+  }
+  let toastTimer = null;
+  function toast(msg, kind) {
+    const t = $("toast"); t.textContent = msg; t.className = "show" + (kind === "err" ? " err" : "");
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = ""; }, 3200);
+  }
+  function escapeHtml(s) { return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+
+  // ── View / step management ───────────────────────────────────────────────
+  const RANK = { signup: 0, verify: 1, login: 2, run: 3 };
+  function setRail(current) {
+    document.querySelectorAll("#rail .step").forEach((el) => {
+      const r = RANK[el.dataset.step], c = RANK[current];
+      el.dataset.state = r < c ? "done" : r === c ? "active" : "todo";
+    });
+  }
+  function showPanel(name) {
+    $("panelSignup").hidden = name !== "signup";
+    $("panelVerify").hidden = name !== "verify";
+    $("panelLogin").hidden = name !== "login";
+    const panel = $("panel" + name[0].toUpperCase() + name.slice(1));
+    if (panel) { panel.classList.remove("fade"); void panel.offsetWidth; panel.classList.add("fade"); }
+    if (name === "signup") setRail("signup");
+    if (name === "verify") setRail("verify");
+    if (name === "login") setRail("login");
+  }
+  function showAuth(name) {
+    $("authView").hidden = false; $("dashView").hidden = true; $("logoutBtn").hidden = true;
+    $("resendRow").hidden = true;   // contextual to a failed login; reset on any nav
+    showPanel(name);
+  }
+  function showDashboard() {
+    $("authView").hidden = true; $("dashView").hidden = false; $("logoutBtn").hidden = false;
+    $("dashView").classList.add("fade");
+  }
+
+  document.querySelectorAll("[data-go]").forEach((b) =>
+    b.addEventListener("click", () => showAuth(b.dataset.go)));
+
+  // ── Signup ───────────────────────────────────────────────────────────────
+  $("signupForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    hide($("signupErr"));
+    const email = $("su-email").value.trim();
+    const password = $("su-pass").value;
+    const invite = $("su-invite").value.trim();
+    if (password.length < 8) { showErr($("signupErr"), "Password must be at least 8 characters long."); return; }
+    busy($("signupBtn"), true, "Creating…");
+    try {
+      const body = { email, password };
+      if (invite) body.invite_code = invite;
+      const data = await api("/auth/signup", { method: "POST", body });
+      // Carry the just-entered credentials forward so login is one click.
+      $("li-email").value = email; $("li-pass").value = password;
+      showVerifyCard(data && data.verification_link, {
+        withLink: "Your account is created. Use your one-time link below to verify and activate it.",
+        withoutLink: "Your account is created. Check your email for a verification link, then log in.",
+      });
+    } catch (err) {
+      showErr($("signupErr"), err.message);
+    } finally { busy($("signupBtn"), false); }
+  });
+
+  // ── Verify ───────────────────────────────────────────────────────────────
+  let pendingVerifyLink = null;
+
+  // Populate + show the verification card. Shared by signup and by the login
+  // screen's "Resend verification link" recovery path. `link` is the relative
+  // /auth/verify?token=… path when the deployment exposes it (dev / beta
+  // self-serve), or null when it doesn't (production — user checks their inbox).
+  function showVerifyCard(link, lede) {
+    hide($("verifyErr")); hide($("verifyOk"));
+    $("betaNote").hidden = false;
+    if (link) {
+      pendingVerifyLink = link;
+      $("tokenVal").textContent = window.location.origin + link;
+      $("tokenBox").hidden = false;
+      $("verifyBtn").hidden = false;
+      $("verifyBtn").textContent = "Verify email now";
+    } else {
+      pendingVerifyLink = null;
+      $("tokenBox").hidden = true;
+      $("verifyBtn").hidden = true;
+    }
+    $("verifyLede").textContent = link ? lede.withLink : lede.withoutLink;
+    showAuth("verify");
+  }
+  $("verifyBtn").addEventListener("click", async () => {
+    if (!pendingVerifyLink) { showAuth("login"); return; }
+    hide($("verifyErr")); hide($("verifyOk"));
+    busy($("verifyBtn"), true, "Verifying…");
+    try {
+      const data = await api(pendingVerifyLink, { method: "GET" });
+      $("verifyOk").innerHTML =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg><span>' +
+        escapeHtml((data && data.message) || "Email verified.") + " Redirecting to log in…</span>";
+      $("verifyOk").hidden = false;
+      $("tokenBox").hidden = true; $("betaNote").hidden = true; $("verifyBtn").hidden = true;
+      setTimeout(() => { showAuth("login"); $("betaNote").hidden = false; }, 1300);
+    } catch (err) {
+      showErr($("verifyErr"), err.message);
+      busy($("verifyBtn"), false);
+    }
+  });
+
+  // ── Login ────────────────────────────────────────────────────────────────
+  $("loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    hide($("loginErr")); $("resendRow").hidden = true;
+    busy($("loginBtn"), true, "Logging in…");
+    try {
+      const data = await api("/auth/login", { method: "POST", body: {
+        email: $("li-email").value.trim(), password: $("li-pass").value } });
+      token = data.access_token; sessionStorage.setItem(TOKEN_KEY, token);
+      await enterDashboard();
+    } catch (err) {
+      showErr($("loginErr"), err.message);
+      // 403 from /auth/login means "credentials fine, email not verified" —
+      // offer a way back to the verification card instead of a dead-end.
+      if (err.status === 403) $("resendRow").hidden = false;
+    } finally { busy($("loginBtn"), false); }
+  });
+
+  // Resend verification: regenerate the link for an unverified account and drop
+  // the user back on the verification card. Needs the password (typed into the
+  // login form) because the beta returns the link in the response.
+  $("resendBtn").addEventListener("click", async () => {
+    const email = $("li-email").value.trim(), password = $("li-pass").value;
+    hide($("loginErr"));
+    if (!email || !password) {
+      showErr($("loginErr"), "Enter your email and password above, then resend."); return;
+    }
+    busy($("resendBtn"), true, "Sending…");
+    try {
+      const data = await api("/auth/resend-verification", { method: "POST", body: { email, password } });
+      $("resendRow").hidden = true;
+      showVerifyCard(data && data.verification_link, {
+        withLink: "Here’s a fresh one-time verification link. Verify to activate your account.",
+        withoutLink: "We’ve re-sent your verification link. Check your email, then log in.",
+      });
+      toast("Verification link regenerated.");
+    } catch (err) {
+      showErr($("loginErr"), err.message);
+    } finally { busy($("resendBtn"), false); }
+  });
+
+  // ── Logout ───────────────────────────────────────────────────────────────
+  $("logoutBtn").addEventListener("click", () => doLogout(false));
+  function doLogout(expired) {
+    token = null; sessionStorage.removeItem(TOKEN_KEY);
+    stopPolling(); expanded.clear();
+    showAuth("login");
+    if (expired) toast("Your session expired — please log in again.", "err");
+  }
+
+  // ── Dashboard ────────────────────────────────────────────────────────────
+  async function enterDashboard() {
+    const me = await api("/auth/me", { auth: true });
+    renderMe(me);
+    showDashboard();
+    await loadJobs();
+  }
+  function renderMe(me) {
+    $("whoEmail").textContent = me.email;
+    $("trialUsed").textContent = me.trial_runs_used;
+    $("trialLimit").textContent = me.trial_run_limit;
+    const pct = me.trial_run_limit ? Math.min(100, Math.round(100 * me.trial_runs_used / me.trial_run_limit)) : 0;
+    $("trialBar").style.width = pct + "%";
+    const remaining = Math.max(0, me.trial_run_limit - me.trial_runs_used);
+    $("trialNote").textContent = remaining > 0
+      ? remaining + " run" + (remaining === 1 ? "" : "s") + " remaining on your trial."
+      : "No runs remaining on your trial.";
+    $("uploadBtn").disabled = remaining <= 0 || !$("fileInput").files.length;
+    $("uploadBtn").textContent = remaining <= 0 ? "Trial limit reached" : "Submit job";
+  }
+
+  // ── Upload ───────────────────────────────────────────────────────────────
+  const drop = $("drop"), fileInput = $("fileInput");
+  // Open the picker explicitly. The dropzone is a plain element (not a <label
+  // for>) on purpose: a label that both wraps a file input and points at it
+  // with `for` double-fires the activation click, and browsers suppress the
+  // file dialog as a duplicate — which is why clicking used to do nothing.
+  drop.addEventListener("click", () => fileInput.click());
+  drop.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); }
+  });
+  ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => {
+    e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => {
+    e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", (e) => {
+    if (e.dataTransfer.files.length) { fileInput.files = e.dataTransfer.files; onFilePicked(); } });
+  fileInput.addEventListener("change", onFilePicked);
+  function onFilePicked() {
+    hide($("uploadErr"));
+    const f = fileInput.files[0];
+    if (f) {
+      $("chosen").textContent = f.name + "  ·  " + fmtBytes(f.size);
+      $("chosen").hidden = false;
+      if ($("uploadBtn").textContent !== "Trial limit reached") $("uploadBtn").disabled = false;
+    } else { $("chosen").hidden = true; $("uploadBtn").disabled = true; }
+  }
+  function fmtBytes(n) {
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / 1024 / 1024).toFixed(2) + " MB";
+  }
+  $("uploadForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    hide($("uploadErr"));
+    const f = fileInput.files[0];
+    if (!f) { showErr($("uploadErr"), "Choose a file to upload first."); return; }
+    busy($("uploadBtn"), true, "Submitting…");
+    try {
+      const fd = new FormData(); fd.append("file", f);
+      await api("/jobs/submit", { method: "POST", form: true, body: fd, auth: true });
+      toast("Job submitted — fetching started.");
+      fileInput.value = ""; $("chosen").hidden = true;
+      const me = await api("/auth/me", { auth: true }); renderMe(me);
+      await loadJobs();
+    } catch (err) {
+      showErr($("uploadErr"), err.message);
+    } finally {
+      busy($("uploadBtn"), false);
+      $("uploadBtn").disabled = !fileInput.files.length;
+    }
+  });
+
+  // ── Jobs list + polling ──────────────────────────────────────────────────
+  async function loadJobs() {
+    let jobs;
+    try { jobs = await api("/jobs/", { auth: true }); }
+    catch (err) { if (err.status !== 401) toast(err.message, "err"); return; }
+    renderJobs(jobs);
+    const anyActive = jobs.some((j) => ACTIVE.has(j.status));
+    setLive(anyActive);
+    if (anyActive) startPolling(); else stopPolling();
+    // Refresh open detail panels (per-accession progress) while active.
+    for (const id of expanded) refreshDetail(id);
+  }
+  function setLive(on) {
+    $("liveDot").classList.toggle("on", on);
+    $("liveText").textContent = on ? "Live — refreshing" : "Up to date";
+  }
+  function startPolling() { if (!pollTimer) pollTimer = setInterval(loadJobs, 3000); }
+  function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+
+  function fmtTime(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return "";
+    return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+
+  function renderJobs(jobs) {
+    const list = $("jobsList"), empty = $("jobsEmpty");
+    if (!jobs.length) { empty.hidden = false; list.innerHTML = ""; return; }
+    empty.hidden = true;
+    list.innerHTML = jobs.map(jobRow).join("");
+    // Wire up per-row controls
+    list.querySelectorAll("[data-dl]").forEach((b) => b.addEventListener("click", () =>
+      downloadOutput(+b.dataset.job, b.dataset.dl, b)));
+    list.querySelectorAll("[data-detail]").forEach((b) => b.addEventListener("click", () =>
+      toggleDetail(+b.dataset.detail)));
+    // Re-render any open detail panels from cache
+    for (const id of expanded) {
+      const host = list.querySelector('.job-detail[data-for="' + id + '"]');
+      if (host && detailCache[id]) host.innerHTML = detailHtml(detailCache[id]);
+    }
+  }
+
+  function jobRow(j) {
+    const done = j.status === "completed" || j.status === "partial";
+    const dlExcel = done
+      ? '<button class="btn btn-ghost btn-sm" data-dl="excel" data-job="' + j.id + '">' + dlIcon() + 'Excel</button>' : "";
+    const dlFasta = done
+      ? '<button class="btn btn-ghost btn-sm" data-dl="fasta" data-job="' + j.id + '">' + dlIcon() + 'FASTA</button>' : "";
+    const detailBtn = '<button class="detail-toggle" data-detail="' + j.id + '">' +
+      (expanded.has(j.id) ? "Hide details" : "View details") + "</button>";
+    const statusDetail = j.status_detail
+      ? '<div class="status-detail">' + escapeHtml(j.status_detail) + "</div>" : "";
+    const detailHost = expanded.has(j.id)
+      ? '<div class="job-detail" data-for="' + j.id + '">' +
+          (detailCache[j.id] ? detailHtml(detailCache[j.id]) : '<p class="sub">Loading…</p>') + "</div>"
+      : "";
+    return '' +
+      '<div class="job" data-s="' + j.status + '">' +
+        '<div class="job-top">' +
+          '<span class="job-name">' + escapeHtml(j.filename) + "</span>" +
+          '<span class="pill" data-s="' + j.status + '"><span class="pd"></span>' + j.status + "</span>" +
+        "</div>" +
+        '<div class="job-meta">' +
+          '<span>Job <span class="mono">#' + j.id + "</span></span>" +
+          '<span><span class="mono">' + j.total_accessions + "</span> accession" + (j.total_accessions === 1 ? "" : "s") + "</span>" +
+          "<span>" + fmtTime(j.created_at) + "</span>" +
+        "</div>" +
+        statusDetail +
+        '<div class="job-actions">' + dlExcel + dlFasta + detailBtn + "</div>" +
+        detailHost +
+      "</div>";
+  }
+  function dlIcon() {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12M8 11l4 4 4-4"/><path d="M5 21h14"/></svg>';
+  }
+
+  function detailHtml(job) {
+    const accs = job.accessions || [];
+    const c = { found: 0, not_found: 0, error: 0, other: 0 };
+    accs.forEach((a) => { c[a.status] != null ? c[a.status]++ : c.other++; });
+    const pending = accs.length - c.found - c.not_found - c.error;
+    const stats =
+      '<div class="stat-row">' +
+        '<div class="stat"><div class="n">' + accs.length + '</div><div class="l">Total</div></div>' +
+        '<div class="stat ok"><div class="n">' + c.found + '</div><div class="l">Found</div></div>' +
+        '<div class="stat na"><div class="n">' + c.not_found + '</div><div class="l">Not found</div></div>' +
+        '<div class="stat er"><div class="n">' + c.error + '</div><div class="l">Errors</div></div>' +
+        (pending > 0 ? '<div class="stat"><div class="n">' + pending + '</div><div class="l">Pending</div></div>' : "") +
+      "</div>";
+    const chips = accs.slice(0, 200).map((a) =>
+      '<span class="acc" title="' + escapeHtml(a.classification + " · " + a.status) + '">' +
+        '<span class="d ' + escapeHtml(a.status) + '"></span>' + escapeHtml(a.accession) + "</span>").join("");
+    const more = accs.length > 200 ? '<p class="sub" style="margin-top:8px">Showing first 200 of ' + accs.length + ".</p>" : "";
+    return stats + '<div class="acc-list">' + chips + "</div>" + more;
+  }
+
+  async function toggleDetail(id) {
+    if (expanded.has(id)) { expanded.delete(id); await loadJobs(); return; }
+    expanded.add(id);
+    await loadJobs();       // re-render with a Loading… host
+    await refreshDetail(id);
+  }
+  async function refreshDetail(id) {
+    try {
+      const full = await api("/jobs/" + id, { auth: true });
+      detailCache[id] = full;
+      const host = $("jobsList").querySelector('.job-detail[data-for="' + id + '"]');
+      if (host) host.innerHTML = detailHtml(full);
+    } catch (err) { if (err.status !== 401) toast(err.message, "err"); }
+  }
+
+  // ── Authenticated download (blob) ────────────────────────────────────────
+  async function downloadOutput(jobId, kind, btn) {
+    busy(btn, true, "Preparing…");
+    try {
+      const res = await fetch("/jobs/" + jobId + "/download/" + kind, {
+        headers: { Authorization: "Bearer " + token } });
+      if (!res.ok) {
+        let detail = "Download unavailable.";
+        try { const j = await res.json(); detail = errText(j.detail); } catch (_) {}
+        if (res.status === 401) { doLogout(true); return; }
+        toast(detail, "err"); return;
+      }
+      const blob = await res.blob();
+      let name = kind === "excel" ? "results.xlsx" : "results.fasta";
+      const cd = res.headers.get("Content-Disposition") || "";
+      const m = /filename\*?=(?:UTF-8''|")?([^";]+)/i.exec(cd);
+      if (m) name = decodeURIComponent(m[1].replace(/"/g, ""));
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a"); a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      toast("Downloaded " + name + ".");
+    } catch (err) {
+      toast("Download failed: " + err.message, "err");
+    } finally { busy(btn, false); }
+  }
+
+  // ── Boot ─────────────────────────────────────────────────────────────────
+  (async function boot() {
+    if (token) {
+      try { await enterDashboard(); return; }
+      catch (_) { token = null; sessionStorage.removeItem(TOKEN_KEY); }
+    }
+    showAuth("signup");
+  })();
+
+  window.addEventListener("beforeunload", stopPolling);
+})();
+</script>
+</body>
+</html>

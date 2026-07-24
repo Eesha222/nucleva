@@ -58,16 +58,22 @@ def signup(payload: schemas.SignupRequest, db: Session = Depends(get_db)):
     # The token is always printed server-side — console/log access is
     # operator-only, not a remote attack surface — so a beta operator can
     # read it from logs and relay it out-of-band to a hand-invited tester.
-    # It is only ever included in the HTTP response when config.DEV_MODE is
-    # true (read live, not imported, so tests can toggle it): returning it to
-    # any caller unconditionally was the actual vulnerability (K-022) — it let
-    # any client self-verify immediately with zero inbox access.
+    #
+    # It is only included in the HTTP response when a deployment has explicitly
+    # opted in, via either config.DEV_MODE (local dev/tests) or
+    # config.BETA_SELF_SERVE_VERIFICATION (the invite-gated beta, where testers
+    # self-verify through the frontend's one-time "Verify your email" card).
+    # Both are read live, not imported, so tests can toggle them. Returning the
+    # token to any caller UNCONDITIONALLY was the actual vulnerability (K-022) —
+    # it let any client self-verify with zero inbox access; gating it behind an
+    # explicit, per-deployment opt-in keeps a public launch secure by default.
     verification_link = f"/auth/verify?token={user.verification_token}"
     print(f"[dev] Verification link for {user.email}: {verification_link}")
 
+    expose_link = config.DEV_MODE or config.BETA_SELF_SERVE_VERIFICATION
     return schemas.SignupResponse(
         message="Account created. Verify your email to log in.",
-        verification_link=verification_link if config.DEV_MODE else None,
+        verification_link=verification_link if expose_link else None,
     )
 
 
@@ -83,6 +89,45 @@ def verify(token: str, db: Session = Depends(get_db)):
     user.verification_token = None
     db.commit()
     return {"message": "Email verified. You can now log in."}
+
+
+@router.post("/resend-verification", response_model=schemas.SignupResponse)
+def resend_verification(payload: schemas.ResendVerificationRequest, db: Session = Depends(get_db)):
+    """Regenerate and re-surface an unverified account's verification link.
+
+    Fixes the dead-end where a user who reaches the login screen before
+    verifying is told "verify your email first" with no way back to the link.
+    Requires the correct password (same credential check as login) precisely
+    because, in beta, the link is returned in the response — email alone must
+    not be enough to obtain another account's activation link. Rotating the
+    token on each resend also invalidates any previously shown link.
+    """
+    user = db.query(models.User).filter(models.User.email == payload.email).first()
+    if user is None or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password.",
+        )
+    if user.is_verified:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This email is already verified — you can log in.",
+        )
+
+    user.verification_token = models.generate_verification_token()
+    db.commit()
+    db.refresh(user)
+
+    # Same server-side print + same opt-in gate as signup: the token only ever
+    # reaches the client under an explicit DEV_MODE / beta self-serve opt-in.
+    verification_link = f"/auth/verify?token={user.verification_token}"
+    print(f"[dev] Verification link (resent) for {user.email}: {verification_link}")
+
+    expose_link = config.DEV_MODE or config.BETA_SELF_SERVE_VERIFICATION
+    return schemas.SignupResponse(
+        message="Verification link regenerated.",
+        verification_link=verification_link if expose_link else None,
+    )
 
 
 @router.post("/login", response_model=schemas.TokenResponse)

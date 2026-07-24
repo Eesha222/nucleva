@@ -3,5 +3,6 @@
   "access_token_expire_minutes": 60,
   "trial_run_limit": 5,
   "invite_codes": [],
-  "dev_mode": false
+  "dev_mode": false,
+  "beta_self_serve_verification": false
 }

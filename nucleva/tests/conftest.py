@@ -107,6 +107,13 @@ def client(tmp_path, monkeypatch):
     # tests mirror that same explicit opt-in (see config.py's DEV_MODE docstring
     # and K-022) rather than relying on the secure-by-default False.
     monkeypatch.setattr("nucleva.app.config.DEV_MODE", True)
+    # Pin the beta self-serve flag to a known value so the suite is hermetic:
+    # otherwise whatever a developer happens to have in their local (gitignored)
+    # nucleva/config.json — e.g. beta_self_serve_verification: true for the
+    # frontend demo — would bleed into tests. DEV_MODE=True above is what
+    # exposes the link for the flow; this flag stays off by default and is
+    # opted into per-test where its behavior is what's under test.
+    monkeypatch.setattr("nucleva.app.config.BETA_SELF_SERVE_VERIFICATION", False)
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
