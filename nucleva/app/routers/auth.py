@@ -147,7 +147,29 @@ def login(payload: schemas.LoginRequest, db: Session = Depends(get_db)):
 
     token = create_access_token(user.id)
     return schemas.TokenResponse(access_token=token)
+@router.post("/demo-login", response_model=schemas.TokenResponse)
+def demo_login(db: Session = Depends(get_db)):
+    """Automatically log visitors into the shared demo account."""
+    
+    demo_email = "demo@nucleva.local"
 
+    user = db.query(models.User).filter(
+        models.User.email == demo_email
+    ).first()
+
+    if user is None:
+        user = models.User(
+            email=demo_email,
+            password_hash=hash_password("nucleva-demo-account"),
+            is_verified=True,
+            verification_token=None,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
+    token = create_access_token(user.id)
+    return schemas.TokenResponse(access_token=token)
 
 @router.get("/me", response_model=schemas.UserOut)
 def me(current_user: models.User = Depends(get_current_user)):
